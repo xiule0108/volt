@@ -1,0 +1,15 @@
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from std.Bool use Bool, true
+from std.Path use ◌≡◌
+
+abbrev pub Finite : Float → Type 0
+Finite x = is_finite x ≡ true
+
+abbrev pub delta : Float → Float → Float
+delta = sub binary64
+
+abbrev pub below : Float → Float → Bool
+below = lt

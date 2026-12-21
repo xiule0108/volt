@@ -1,0 +1,23 @@
+(04:52:07) INFO: Current date is 2026-12-21
+(04:52:07) Computing main repo mapping: 
+(04:52:07) Loading: 
+(04:52:07) Loading: 0 packages loaded
+(04:52:07) Analyzing: 2 targets (0 packages loaded, 0 targets configured)
+(04:52:08) INFO: Analyzed 2 targets (0 packages loaded, 0 targets configured).
+(04:52:08) [1 / 6] checking cached actions
+(04:52:09) [3 / 12] Checking the theorem of //:volt_proved.tests; 0s processwrapper-sandbox ... (4 actions, 2 running)
+(04:52:10) [5 / 12] Checking the theorem of //:volt_proved; 2s processwrapper-sandbox ... (2 actions running)
+(04:52:12) INFO: From Running the build step of //:volt:
+note: this build checks no proof, so no theorem covers it
+(04:52:12) [6 / 12] Checking the theorem of //:volt_proved; 4s processwrapper-sandbox ... (2 actions, 1 running)
+(04:52:13) [8 / 12] Checking the theorem of //:volt_proved; 5s processwrapper-sandbox
+(04:52:23) [8 / 12] Checking the theorem of //:volt_proved; 15s processwrapper-sandbox
+(04:52:26) [9 / 12] [Prepa] Checking the verdict of //:volt_proved
+(04:52:28) [9 / 12] Checking the verdict of //:volt_proved; 1s processwrapper-sandbox
+(04:52:34) INFO: From Checking the verdict of //:volt_proved:
+note: `volt_proved::grid_ir::compile` is simplified only in part (simplify: the check of SSA form refused a step)
+(04:52:34) [10 / 12] [Prepa] RattlePublish volt_proved
+(04:52:34) INFO: Found 2 targets...
+(04:52:34) INFO: Elapsed time: 27.011s, Critical Path: 26.40s
+(04:52:34) INFO: 12 processes: 3 internal, 9 processwrapper-sandbox.
+(04:52:34) INFO: Build completed successfully, 12 total actions

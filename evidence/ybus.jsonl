@@ -1,0 +1,9 @@
+{"case": "case9.m", "n": 9, "entries": 81, "nnz": 27, "max_abs": 0.0, "worst": [1, 1]}
+{"case": "case14.m", "n": 14, "entries": 196, "nnz": 54, "max_abs": 0.0, "worst": [1, 1]}
+{"case": "case30.m", "n": 30, "entries": 900, "nnz": 112, "max_abs": 0.0, "worst": [1, 1]}
+{"case": "case57.m", "n": 57, "entries": 3249, "nnz": 213, "max_abs": 0.0, "worst": [1, 1]}
+{"case": "case118.m", "n": 118, "entries": 13924, "nnz": 476, "max_abs": 0.0, "worst": [1, 1]}
+{"case": "case300.m", "n": 300, "entries": 90000, "nnz": 1118, "max_abs": 0.0, "worst": [1, 1]}
+{"case": "case1354pegase.m", "n": 1354, "entries": 1833316, "nnz": 4774, "max_abs": 0.0, "worst": [3, 3]}
+{"case": "shift.m", "n": 2, "entries": 4, "nnz": 4, "max_abs": 0.0, "worst": [8101, 8101]}
+{"json_equivalence": 8, "rejected_invalid": 6}

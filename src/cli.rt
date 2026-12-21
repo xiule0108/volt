@@ -1,0 +1,771 @@
+//! All file, argument and standard-stream operations live here.
+#![dialect(Rust)]
+use crate::grid_ir::{Check, VerifiedGridIR, assemble, compile};
+use crate::parser_matpower;
+use std::fmt::Write;
+
+fn ybus(g: &VerifiedGridIR) -> Check<String> {
+    let a = assemble(g, g.m())?;
+    let mut text = String::from("[");
+    for j in 0..g.n() {
+        for k in a.ptr[j]..a.ptr[j + 1] {
+            let y = a.value[k];
+            if k != 0 {
+                text.push(',');
+            }
+            write!(&mut text, "[{},{},{},{}]",
+                   g.buses.id[a.row[k]], g.buses.id[j], y.re, y.im).unwrap();
+        }
+    }
+    text.push(']');
+    Ok(text)
+}
+
+use crate::ac_pf::{self, Failure, Options, Stats, Workspace};
+use crate::certificate::{KirchhoffSafetyCertificate, certify};
+use crate::kirchhoff_spec::{BASE, Point, RAD, principal};
+use crate::sparse_csc::SymbolicFactor;
+
+struct Request {
+    command: String,
+    case: String,
+    options: Options,
+    solution: Option<String>,
+    profiles: Option<String>,
+    outages: Option<String>,
+    threads: usize,
+    full: bool,
+}
+
+fn arguments(args: &[String]) -> Check<Request> {
+    if args.len() < 3 {
+        return Err("USAGE");
+    }
+    let batch = args[1] == "n1" || args[1] == "timeseries";
+    let solver = batch || args[1] == "solve";
+    let mut used = Vec::new();
+    let mut request = Request {
+        command: args[1].clone(),
+        case: args[2].clone(),
+        options: Options::default(),
+        solution: None,
+        profiles: None,
+        outages: None,
+        threads: 1,
+        full: false,
+    };
+    let mut i = 3;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if used.contains(&flag) {
+            return Err("DUPLICATE_OPTION");
+        }
+        used.push(flag);
+        let allowed = match flag {
+            "--json" => true,
+            "--ledger" => req_opf(&request.command),
+            "--q-limits" | "--tol" => solver || request.command == "verify",
+            "--max-it" | "--init" => solver,
+            "--threads" | "--voltages" => batch,
+            "--outages" => request.command == "n1",
+            "--profiles" => request.command == "timeseries",
+            "--solution" => request.command == "solve" || request.command == "verify",
+            _ => false,
+        };
+        if !allowed {
+            return Err("OPTION");
+        }
+        i += 1;
+        match flag {
+            "--json" | "--ledger" => continue,
+            "--voltages" => {
+                request.full = true;
+                continue;
+            }
+            "--q-limits" => {
+                request.options.q_limits = true;
+                continue;
+            }
+            _ => {}
+        }
+        let value = args.get(i).ok_or("OPTION_VALUE")?;
+        i += 1;
+        match flag {
+            "--tol" => {
+                let x = parser_matpower::number(value)?;
+                if x <= 0.0 {
+                    return Err("TOLERANCE");
+                }
+                request.options.tol = x.min(1e-8);
+            }
+            "--max-it" => {
+                request.options.max_iter = value.parse().map_err(|_| "ITERATIONS")?;
+            }
+            "--init" => {
+                request.options.given = match value.as_str() {
+                    "flat" => false,
+                    "case" => true,
+                    _ => return Err("INITIALIZATION"),
+                };
+            }
+            "--solution" => request.solution = Some(value.clone()),
+            "--outages" => request.outages = Some(value.clone()),
+            "--profiles" => request.profiles = Some(value.clone()),
+            "--threads" => {
+                let n = value.parse::<usize>().map_err(|_| "THREADS")?;
+                if n == 0 || n > 256 {
+                    return Err("THREADS");
+                }
+                request.threads = n;
+            }
+            _ => return Err("OPTION"),
+        }
+    }
+    if request.solution.is_some() && used.contains(&"--init") {
+        return Err("AMBIGUOUS_INITIAL_VOLTAGE");
+    }
+    Ok(request)
+}
+
+fn summary(out: &mut String, c: &KirchhoffSafetyCertificate, base: f64) {
+    let norm = c.p.max(c.q);
+    write!(out, "\"status\":\"{}\",\"converged\":{},\"safe\":{}",
+           c.status(), c.converged, c.safe).unwrap();
+    write!(out, ",\"max_p_pu\":{},\"max_q_pu\":{},\"max_mismatch_pu\":{}",
+           c.p, c.q, norm).unwrap();
+    write!(out, ",\"max_p_mw\":{},\"max_q_mvar\":{},\"max_mismatch_mva\":{}",
+           c.p * base, c.q * base, norm * base).unwrap();
+    write!(out, ",\"p_bus\":{},\"q_bus\":{},\"fixed_bus\":{},\"fixed_error\":{}",
+           c.p_bus, c.q_bus, c.fixed_bus, c.fixed).unwrap();
+    write!(out, ",\"min_vm\":{},\"min_bus\":{},\"max_vm\":{},\"max_bus\":{}",
+           c.min_v, c.min_bus, c.max_v, c.max_bus).unwrap();
+    write!(out, ",\"active\":{},\"rated\":{}", c.active, c.rated).unwrap();
+    if c.rated == 0 {
+        out.push_str(",\"max_loading\":null,\"worst_branch\":null");
+    } else {
+        write!(out, ",\"max_loading\":{},\"worst_branch\":{}",
+               c.load_ratio, c.worst_line).unwrap();
+    }
+    if !c.converged {
+        write!(out, ",\"bus\":{}", c.worst_bus()).unwrap();
+    }
+    out.push_str(",\"limited\":[");
+    for (k, id) in c.limited.iter().enumerate() {
+        if k != 0 {
+            out.push(',');
+        }
+        write!(out, "{}", id).unwrap();
+    }
+    out.push_str("],\"violations\":[");
+    for (k, item) in c.violations.iter().enumerate() {
+        if k != 0 {
+            out.push(',');
+        }
+        write!(out, "{{\"code\":\"{}\",\"id\":{},\"value\":{},\"limit\":{}}}",
+               item.code, item.id, item.value, item.limit).unwrap();
+    }
+    out.push(']');
+}
+
+fn write_stats(out: &mut String, stats: Stats) {
+    write!(out, "\"iterations\":{},\"switched\":{},\"repivots\":{},\"extra_symbolic\":{}",
+           stats.iterations, stats.switched, stats.repivots, stats.extra_symbolic).unwrap();
+}
+
+fn write_failure(out: &mut String, err: Failure) {
+    write!(out, "\"status\":\"{}\",\"converged\":false,\"safe\":false,\"bus\":{}",
+           err.code, err.bus).unwrap();
+}
+
+fn failed(err: Failure, stats: Stats) -> (String, u8) {
+    let mut out = String::from("{");
+    write_stats(&mut out, stats);
+    out.push(',');
+    write_failure(&mut out, err);
+    out.push('}');
+    (out, 1)
+}
+
+fn write_voltage(out: &mut String, g: &VerifiedGridIR, v: &[Point]) {
+    out.push_str(",\"voltage\":[");
+    for i in 0..g.n() {
+        if i != 0 {
+            out.push(',');
+        }
+        write!(out, "[{},{},{}]", g.buses.id[i], v[i].vm, principal(v[i].va) / RAD)
+            .unwrap();
+    }
+    out.push(']');
+}
+
+fn snapshot(
+    g: &VerifiedGridIR,
+    o: Options,
+    mut v: Vec<Point>,
+    verify: bool,
+) -> Check<(String, u8)> {
+    let mut stats = Stats::default();
+    if let Some(err) = ac_pf::island(g, g.m()) {
+        return Ok(failed(err, stats));
+    }
+    if !verify {
+        let y = assemble(g, g.m())?;
+        let symbolic = SymbolicFactor::analyze(g, &y, &g.buses.kind)?;
+        let mut workspace = Workspace::new(g, &symbolic);
+        if let Err(err) = workspace.solve(g, &y, &symbolic, BASE, o, &mut v, &mut stats)
+        {
+            return Ok(failed(err, stats));
+        }
+    }
+    match certify(g, &v, g.m(), BASE, o) {
+        Err(err) => Ok(failed(err, stats)),
+        Ok(c) => {
+            let mut out = String::from("{");
+            write_stats(&mut out, stats);
+            write!(&mut out, ",\"tol\":{},\"base_mva\":{},", o.tol, g.base).unwrap();
+            summary(&mut out, &c, g.base);
+            write_voltage(&mut out, g, &v);
+            out.push('}');
+            Ok((
+                out,
+                if c.converged {
+                    0
+                } else {
+                    1
+                },
+            ))
+        }
+    }
+}
+
+fn batch_json(g: &VerifiedGridIR, batch: crate::batch_n1::Batch, kind: &str) -> String {
+    let mut out = String::from("{");
+    let mut accepted = 0;
+    let mut safe = 0;
+    let mut islands = 0;
+    let mut warm = 0;
+    let mut steps = 0;
+    write!(&mut out, "\"mode\":\"{}\",\"threads\":{},\"count\":{}",
+           kind, batch.threads, batch.samples.len()).unwrap();
+    write!(&mut out, ",\"symbolic_builds\":{},\"jacobian_order\":{},\"factor_nnz\":{},\"tree_roots\":{}",
+           batch.symbolic_builds, batch.variables, batch.nnz, batch.tree_roots).unwrap();
+    out.push_str(",\"rows\":[");
+    for (i, sample) in batch.samples.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write!(&mut out, "{{\"id\":{},\"warm\":{},", sample.id, sample.warm).unwrap();
+        if sample.warm {
+            warm += 1;
+        }
+        write_stats(&mut out, sample.stats);
+        steps += sample.stats.iterations;
+        out.push(',');
+        match &sample.certificate {
+            Ok(c) => {
+                if c.converged {
+                    accepted += 1;
+                }
+                if c.safe {
+                    safe += 1;
+                }
+                summary(&mut out, c, g.base);
+                if !sample.voltage.is_empty() {
+                    write_voltage(&mut out, g, &sample.voltage);
+                }
+            }
+            Err(problem) => {
+                if problem.code == "ISLAND" {
+                    islands += 1;
+                }
+                write_failure(&mut out, *problem);
+            }
+        }
+        out.push('}');
+    }
+    let failures = batch.samples.len() - accepted - islands;
+    write!(&mut out, "],\"converged\":{},\"safe\":{},\"islands\":{},\"failed\":{}",
+           accepted, safe, islands, failures).unwrap();
+    write!(&mut out, ",\"warm_starts\":{},\"iterations\":{}}}", warm, steps).unwrap();
+    out
+}
+
+#[unconfined]
+fn batch(g: &VerifiedGridIR, req: &Request) -> Check<(String, u8)> {
+    let opts = crate::batch_n1::BatchOptions {
+        solve: req.options,
+        threads: req.threads,
+        full: req.full,
+    };
+    let result = if req.command == "n1" {
+        crate::batch_n1::run(g, opts, None, req.outages.as_ref().map(|s| s.as_str()))?
+    } else {
+        let path = req.profiles.as_ref().ok_or("PROFILES_REQUIRED")?;
+        let bytes = std::fs::read(path.as_str()).map_err(|_| "PROFILES_IO")?;
+        let series = crate::profiles::parse(path, &bytes)?;
+        crate::batch_n1::run(g, opts, Some(&series), None)?
+    };
+    Ok((batch_json(g, result, &req.command), 0))
+}
+
+#[unconfined]
+fn input_bytes(path:&str) -> Check<Vec<u8>> {
+    use std::io::Read;
+    if path!="-" { return std::fs::read(path).map_err(|_| "CASE_IO"); }
+    let mut b=Vec::new();
+    std::io::stdin().read_to_end(&mut b).map_err(|_| "CASE_IO")?;
+    Ok(b)
+}
+
+#[unconfined]
+fn input_text(path:&str) -> Check<String> {
+    String::from_utf8(input_bytes(path)?).map_err(|_|"CASE_UTF8")
+}
+
+#[unconfined]
+fn dispatch() -> Check<(String, u8)> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len()==3 {
+        let cmd=args[1].as_str();
+        if cmd=="inspect-series" {
+            let file=input_text(args[2].as_str())?;
+            let (ledger,rows)=file.split_once('\n').ok_or("SERIES_HEADER")?;
+            let (tables,m)=crate::ledger::convert(ledger,false)?;
+            let g=compile(tables)?;
+            if let Some(e)=ac_pf::island(&g,g.m()) { return Ok(failed(e,Stats::default())); }
+            let profiles=crate::profiles::parse("series.csv",rows.as_bytes())?;
+            let y=assemble(&g,g.m())?;
+            let sym=SymbolicFactor::analyze(&g,&y,&g.buses.kind)?;
+            let mut work=Workspace::new(&g,&sym);
+            let mut out=String::from("[");
+            let mut ids=Vec::new();
+            for (index,profile) in profiles.iter().enumerate() {
+                let (text,_)=inspect_row(&g,&m,&y,&sym,&mut work,*profile)?;
+                if index!=0 {out.push(',');}
+                ids.push(index);
+                out.push_str(&text);
+            }
+            if !crate::verified::row_order(&ids,profiles.len()) {return Err("SCENARIO_ORDER");}
+            out.push(']');
+            return Ok((out,0));
+        }
+        if matches!(cmd,"storage-model" | "storage-check") {
+            return crate::storage::rows(&input_bytes(args[2].as_str())?,cmd=="storage-check");
+        }
+        if matches!(cmd,"batch-solve" | "batch-dcopf") {
+            let text=input_text(args[2].as_str())?;
+            return snapshots(&text,cmd=="batch-dcopf");
+        }
+        if matches!(cmd,"inspect-packed" | "dcopf-packed" | "opf-packed") {
+            let data=input_bytes(args[2].as_str())?;
+            if cmd=="inspect-packed" {
+                let (t,m)=crate::ledger::packed(&data)?;
+                let g=compile(t)?;
+                if let Some(e)=ac_pf::island(&g,g.m()) { return Ok(failed(e,Stats::default())); }
+                return inspection(&g,&m);
+            }
+            return optimize(crate::ledger::matrices(&data)?,None,cmd=="opf-packed");
+        }
+    }
+    let req = arguments(&args)?;
+    let file = input_text(req.case.as_str())?;
+    if req_opf(&req.command) || matches!(req.command.as_str(), "inspect" | "fault" | "compile") {
+        return study(&file, req.command.as_str(), args[3..].contains(&String::from("--ledger")));
+    }
+    let g = if file.trim_start().starts_with('{') {
+        compile(crate::parser_json::parse(&file)?)?
+    } else {
+        compile(parser_matpower::parse(&file)?)?
+    };
+    match req.command.as_str() {
+        "n1" | "timeseries" => batch(&g, &req),
+        "ybus" => Ok((ybus(&g)?, 0)),
+        "solve" | "verify" => {
+            let verify = req.command == "verify";
+            let v = if let Some(path) = req.solution {
+                let text = std::fs::read_to_string(path.as_str())
+                    .map_err(|_| "SOLUTION_IO")?;
+                ac_pf::external(&g, &crate::parser_json::voltage(&text)?)?
+            } else if verify {
+                return Err("SOLUTION_REQUIRED");
+            } else {
+                ac_pf::initial(&g, req.options.given)
+            };
+            snapshot(&g, req.options, v, verify)
+        }
+        _ => Err("USAGE"),
+    }
+}
+
+#[unconfined]
+pub fn run() -> u8 {
+    // Borrow the kernel-supplied argument bytes for read-only metadata queries.
+    let mut args = std::env::args();
+    if args.len() == 2 {
+        let _ = args.next_bytes();
+        if let Some(flag) = args.next_bytes() {
+            if flag == b"replay-stream" { return replay_stream(); }
+            if flag == b"--version" {
+                println!("volt 0.2.0-rc6-preview");
+                return 0;
+            }
+            if flag == b"--help" {
+                println!("{}", HELP);
+                return 0;
+            }
+        }
+    }
+    match dispatch() {
+        Ok((text, code)) => {
+            println!("{}", text);
+            code
+        }
+        Err(code) => {
+            eprintln!("{{\"error\":\"{}\"}}", code);
+            2
+        }
+    }
+}
+
+const HELP: &str = "volt 0.2.0-rc6-preview | balanced AC power flow and grid studies
+  volt inspect LEDGER     equipment voltages, currents and limits
+  volt inspect-series -   compact ledger, newline and chronological CSV
+  volt storage-model -    time-coupled storage rows (33001 binary)
+  volt storage-check -    validate submitted storage decisions (33001 binary)
+  volt compile LEDGER     export a MATPOWER-compatible JSON case
+  volt fault LEDGER       maximum initial symmetrical 3-phase current
+  volt opf CASE           AC economic dispatch and marginal prices
+  volt dcopf CASE         linear-network economic dispatch and prices
+  opf/dcopf accept a LEDGER with --ledger. Costs use one-hour intervals.
+  volt solve CASE [--init flat|case | --solution FILE] [--q-limits]
+  volt verify CASE --solution FILE [--q-limits]
+  volt n1 CASE [--outages 3,8,12] [--threads N] [--voltages]
+  volt timeseries CASE --profiles FILE [--threads N] [--voltages]
+  volt ybus CASE
+  volt --version
+
+CASE is a literal MATPOWER v2 file or compact JSON. Every command emits JSON
+by default and accepts --json. Voltage rows are [external_id, vm_pu, va_deg].
+Use --tol EPS to tighten 1e-8 and --max-it N to set the Newton step budget.
+PV limits apply to aggregate reactive power at a controlled bus.
+N-1 IDs are one-based original branch rows, including gaps for offline lines.
+Profile rows hold load P, load Q and scheduled source P multipliers.
+CSV, JSON and little-endian binary64 triples are supported.
+One time-series worker carries one chronological warm-start chain.
+Exit 0 means a converged snapshot or a completed batch. Inspect every row's
+status, rated, active and violations. Exit 1 reports a failed snapshot.
+Exit 2 reports invalid input, options or an I/O error on standard error.";
+
+fn req_opf(cmd: &str) -> bool {
+    cmd == "opf" || cmd == "dcopf"
+}
+
+fn numeric_table(out: &mut String, table: &crate::grid_ir::Table) -> Check<()> {
+    out.push('[');
+    for i in 0..table.len() {
+        if i>0 { out.push(','); }
+        out.push('[');
+        for (j,x) in table.row(i,1)?.iter().enumerate() {
+            if j>0 { out.push(','); }
+            if !x.is_finite() { return Err("NONFINITE_TABLE"); }
+            write!(out,"{}",x).unwrap();
+        }
+        out.push(']');
+    }
+    out.push(']');
+    Ok(())
+}
+
+fn exported(t: &crate::grid_ir::Tables) -> Check<String> {
+    let mut out=format!("{{\"version\":\"2\",\"baseMVA\":{}",t.base);
+    for (key,table) in [("bus",&t.bus),("gen",&t.generators),("branch",&t.branch),("gencost",&t.cost)] {
+        write!(&mut out,",\"{}\":",key).unwrap();
+        numeric_table(&mut out,table)?;
+    }
+    out.push('}');
+    Ok(out)
+}
+
+fn faults(g: &VerifiedGridIR,m: &crate::ledger::Meta) -> Check<(String,u8)> {
+    let (ik,error)=crate::fault::currents(g)?;
+    let mut covered=0;
+    let mut violations=0;
+    let mut out=format!("{{\"mode\":\"MAX_3PH_IKSS\",\"voltage_factor\":1.1,\"inverse_error\":{},\"buses\":[",error);
+    for (k,&(id,i,limit)) in m.buses.iter().enumerate() {
+        if k>0 { out.push(','); }
+        let v=ik[i];
+        write!(&mut out,"{{\"bus\":{},\"ikss_ka\":{},",id,v).unwrap();
+        if limit>0.0 {
+            covered+=1;
+            let pass=crate::inside(0.0,v,limit);
+            if !pass { violations+=1; }
+            write!(&mut out,"\"limit_ka\":{},\"within_limit\":{}}}",limit,pass).unwrap();
+        } else { out.push_str("\"limit_ka\":null,\"within_limit\":null}"); }
+    }
+    write!(&mut out,"],\"covered\":{},\"exceeded\":{},\"all_within_limits\":{}}}",covered,violations,
+        crate::screened(covered==m.buses.len(),violations)).unwrap();
+    Ok((out,0))
+}
+
+fn terminal(x:crate::kirchhoff_spec::C,y:crate::kirchhoff_spec::C) -> crate::kirchhoff_spec::C {
+    crate::kirchhoff_spec::complex(crate::verified::contribution(x.re,y.re),crate::verified::contribution(x.im,y.im))
+}
+
+fn inspection(g: &VerifiedGridIR,m: &crate::ledger::Meta) -> Check<(String,u8)> {
+    let y=assemble(g,g.m())?;
+    let symbolic=SymbolicFactor::analyze(g,&y,&g.buses.kind)?;
+    let mut workspace=Workspace::new(g,&symbolic);
+    inspect_row(g,m,&y,&symbolic,&mut workspace,BASE)
+}
+
+fn inspect_row(g:&VerifiedGridIR,m:&crate::ledger::Meta,y:&crate::grid_ir::Admittance,
+               symbolic:&SymbolicFactor,workspace:&mut Workspace,scale:crate::kirchhoff_spec::Profile) -> Check<(String,u8)> {
+    let mut v=ac_pf::initial(g,true);
+    let mut stats=Stats::default();
+    let mut opt=Options::default();
+    opt.tol=1e-10;
+    if let Err(err)=workspace.solve(g,y,symbolic,scale,opt,&mut v,&mut stats) { return Ok(failed(err,stats)); }
+    let c=certify(g,&v,g.m(),scale,opt).map_err(|e| e.code)?;
+    let mut out=String::from("{\"mode\":\"EQUIPMENT\",\"buses\":[");
+    for (k,&(id,i,_)) in m.buses.iter().enumerate() {
+        if k>0 { out.push(','); }
+        write!(&mut out,"{{\"id\":{},\"compiled_bus\":{},\"vm_pu\":{},\"kv\":{},\"va_deg\":{}}}",
+            id,g.buses.id[i],v[i].vm,v[i].vm*g.buses.kv[i],principal(v[i].va)/RAD).unwrap();
+    }
+    out.push_str("],\"out_of_service\":[");
+    for (k,&(kind,id)) in m.excluded.iter().enumerate() {
+        if k>0 { out.push(','); }
+        write!(&mut out,"[{},{}]",kind,id).unwrap();
+    }
+    out.push_str("],\"equipment\":[");
+    let mut bad=0;
+    let mut covered=0;
+    let mut sums=Vec::new();
+    for i in 0..g.n() {
+        sums.push(scale.demand(g.buses.demand[i]).add(g.buses.shunt[i].conj().scale(v[i].vm*v[i].vm)));
+    }
+    for (k,info) in m.devices.iter().enumerate() {
+        if k>0 { out.push(','); }
+        let (i,j)=crate::verified::terminals(g,k).ok_or("DEVICE_ENDPOINTS")?;
+        let &(f,t)=m.ends.get(k).ok_or("DEVICE_ENDPOINTS")?;
+        if !crate::same_coordinate(i,j,f,t) { return Err("DEVICE_ENDPOINTS"); }
+        let (sf,st)=g.lines.circuits[k].flow(v[i].rectangular(),v[j].rectangular()).ok_or("DEVICE_FLOW")?;
+        sums[i]=terminal(sums[i],sf); sums[j]=terminal(sums[j],st);
+        let tap=g.lines.circuits[k].ratio;
+        let mf=crate::kirchhoff_spec::complex(sf.re+info.iron*v[i].vm*v[i].vm/(tap*tap),sf.im).norm()*g.base;
+        let mt=crate::kirchhoff_spec::complex(st.re+info.iron*v[j].vm*v[j].vm,st.im).norm()*g.base;
+        let kf=mf/(crate::ledger::SQRT3*v[i].vm*g.buses.kv[i]);
+        let kt=mt/(crate::ledger::SQRT3*v[j].vm*g.buses.kv[j]);
+        if !kf.is_finite() || !kt.is_finite() { return Err("NONFINITE_CURRENT"); }
+        write!(&mut out,"{{\"branch\":{},\"kind\":{},\"id\":{},\"winding\":{},\"from_ka\":{},\"to_ka\":{},\"from_mva\":{},\"to_mva\":{},",
+            k+1,info.kind,info.id,info.winding,kf,kt,mf,mt).unwrap();
+        let (actual,limit)=if info.kind==1 {(kf.max(kt),info.ka)}
+            else if info.winding==1 {(mf,g.lines.rate[k])}
+            else if info.winding>1 {(mt,g.lines.rate[k])} else {(mf.max(mt),g.lines.rate[k])};
+        if limit>0.0 {
+            let ok=crate::inside(0.0,actual,limit);
+            if !ok { bad+=1; }
+            covered+=1;
+            let pct=crate::verified::quotient(100.0*actual,limit).ok_or("DEVICE_LOADING")?;
+            write!(&mut out,"\"loading_percent\":{},\"within_limit\":{}}}",pct,ok).unwrap();
+        } else { out.push_str("\"loading_percent\":null,\"within_limit\":null}"); }
+    }
+    let mut lo=0.0; let mut hi=0.0;
+    for k in 0..g.ports.bus.len() {
+        if g.ports.bus[k]==g.slack { lo+=g.ports.pmin[k]; hi+=g.ports.pmax[k]; }
+        else if !crate::inside(g.ports.pmin[k],scale.source_p*g.ports.mw[k],g.ports.pmax[k]) { bad+=1; }
+    }
+    let pg=sums[g.slack].re*g.base;
+    if !pg.is_finite() { return Err("NONFINITE_SLACK"); }
+    let slack_ok=crate::inside(lo,pg,hi);
+    if !slack_ok { bad+=1; }
+    for t in &c.violations { if t.code!="THERMAL_MVA" { bad+=1; } }
+    let pass=crate::screened(c.converged && covered==m.devices.len(),bad);
+    write!(&mut out,"],\"slack_mw\":{},\"slack_in_range\":{},\"checked_equipment\":{},\"violations_count\":{},\"limits_pass\":{},\"nominal_mva_check\":{{",pg,slack_ok,covered,bad,pass).unwrap();
+    summary(&mut out,&c,g.base);
+    out.push_str("}}");
+    Ok((out,if c.converged {0} else {1}))
+}
+
+fn study(file: &str,cmd: &str,ledger: bool) -> Check<(String,u8)> {
+    if req_opf(cmd) { return market(file,cmd=="opf",ledger); }
+    let (t,m)=crate::ledger::convert(file,cmd=="fault")?;
+    if cmd=="compile" {
+        let text=exported(&t)?;
+        compile(t)?;
+        return Ok((text,0));
+    }
+    let g=compile(t)?;
+    if let Some(e)=ac_pf::island(&g,g.m()) { return Ok(failed(e,Stats::default())); }
+    if cmd=="fault" { faults(&g,&m) } else { inspection(&g,&m) }
+}
+
+fn market(file:&str,ac:bool,ledger:bool) -> Check<(String,u8)> {
+    let (t,meta)=if ledger {
+        let (data,m)=crate::ledger::convert(file,false)?;
+        (data,Some(m))
+    } else if file.trim_start().starts_with('{') {
+        (crate::parser_json::parse(file)?,None)
+    } else { (parser_matpower::parse(file)?,None) };
+    optimize(t,meta,ac)
+}
+
+fn optimize(t:crate::grid_ir::Tables,meta:Option<crate::ledger::Meta>,ac:bool) -> Check<(String,u8)> {
+    let limits=crate::market::angles(&t)?;
+    let g=compile(t)?;
+    if let Some(e)=ac_pf::island(&g,g.m()) { return Ok(failed(e,Stats::default())); }
+    let result=match crate::market::run(&g,ac,&limits,meta.as_ref()) {
+        Ok(v)=>v,
+        Err("OPF_NO_CONVERGENCE") | Err("OPF_SINGULAR") | Err("OPF_STALLED") =>
+            return Ok((String::from("{\"converged\":false,\"status\":\"NO_CONVERGENCE\"}"),1)),
+        Err("INSUFFICIENT_CAPACITY") =>
+            return Ok((String::from("{\"converged\":false,\"status\":\"INSUFFICIENT_CAPACITY\"}"),1)),
+        Err(e)=>return Err(e),
+    };
+    let state=&result.state;
+    let mut out=String::new();
+    write!(&mut out,"{{\"model\":\"{}\",\"status\":\"{}\",\"converged\":true,\"cost_per_hour\":{},\"iterations\":{},",
+        if ac {"AC"} else {"DC"},if ac {"AC_STATIONARY"} else {"DC_OPTIMAL_KKT"},result.cost,result.iterations).unwrap();
+    write!(&mut out,"\"primal_pu\":{},\"stationarity_scaled\":{},\"complementarity_scaled\":{},\"balance_check_pu\":{},\"generators\":[",
+        state.primal,state.dual,state.comp,result.independent).unwrap();
+    for (l,&(k,p,q)) in result.power.iter().enumerate() {
+        if l>0 { out.push(','); }
+        let id=if let Some(m)=&meta {m.ports[k]} else {k+1};
+        write!(&mut out,"{{\"id\":{},\"bus\":{},\"mw\":{}",id,g.buses.id[g.ports.bus[k]],p).unwrap();
+        if ac { write!(&mut out,",\"mvar\":{}",q).unwrap(); }
+        out.push('}');
+    }
+    out.push_str("],\"prices_per_mwh\":[");
+    let count=if let Some(m)=&meta {m.buses.len()} else {g.n()};
+    for k in 0..count {
+        let (id,i)=if let Some(m)=&meta { (m.buses[k].0,m.buses[k].1) } else {(g.buses.id[k],k)};
+        if k>0 { out.push(','); }
+        write!(&mut out,"[{},{}]",id,state.y[i]*result.scale).unwrap();
+    }
+    out.push_str("],\"branches\":[");
+    let mut rated=0;
+    for (k,&(p,q,pt,qt)) in result.flows.iter().enumerate() {
+        if k>0 { out.push(','); }
+        write!(&mut out,"{{\"branch\":{},\"from_mw\":{},\"to_mw\":{}",g.lines.id[k],p,pt).unwrap();
+        if ac { write!(&mut out,",\"from_mvar\":{},\"to_mvar\":{}",q,qt).unwrap(); }
+        if let Some(m)=&meta {
+            let d=&m.devices[k];
+            write!(&mut out,",\"kind\":{},\"id\":{},\"winding\":{}",d.kind,d.id,d.winding).unwrap();
+        }
+        if g.lines.rate[k]>0.0 { rated+=1; }
+        write!(&mut out,",\"rated\":{}}}",g.lines.rate[k]>0.0).unwrap();
+    }
+    write!(&mut out,"],\"rated\":{},\"active\":{}",rated,g.m()).unwrap();
+    if let Some((fast,steps,err,sq))=result.allocation {
+        let solver=if fast {"ACTIVE_SET"} else {"FULL_QP"};
+        write!(&mut out,",\"method\":\"UNIFORM_LINEAR_KKT\",\"allocation\":\"MIN_SQUARED_PG_CHANGE\",\"tie_solver\":\"{}\",\"tie_iterations\":{},\"tie_residual_scaled\":{},\"change_mw2\":{}",solver,steps,err,sq).unwrap();
+    } else { out.push_str(",\"method\":\"INTERIOR_POINT\""); }
+    if ac {
+        write_voltage(&mut out,&g,&result.voltage);
+        if let Some(m)=&meta {
+            out.push_str(",\"physical_voltage\":[");
+            for (k,&(id,i,_)) in m.buses.iter().enumerate() {
+                if k>0 { out.push(','); }
+                let v=result.voltage[i];
+                write!(&mut out,"[{},{},{}]",id,v.vm,principal(v.va)/RAD).unwrap();
+            }
+            out.push(']');
+        }
+    }
+    out.push('}');
+    Ok((out,0))
+}
+
+
+// One JSON object per line. Each row owns its initial state, grid and diagnostics.
+// A malformed row rejects the chunk. Solver failures remain labelled per snapshot.
+fn snapshots(file:&str,dc:bool) -> Check<(String,u8)> {
+    let mut out=String::from("[");
+    let mut count=0;
+    for line in file.lines() {
+        if count>=256 { return Err("SNAPSHOT_LIMIT"); }
+        let (text,_)=if dc {
+            market(line,false,false)?
+        } else {
+            let g=compile(crate::parser_json::parse(line)?)?;
+            let o=Options::default();
+            snapshot(&g,o,ac_pf::initial(&g,o.given),false)?
+        };
+        if count>0 { out.push(','); }
+        out.push_str(&text);
+        count+=1;
+    }
+    if count==0 { return Err("EMPTY_BATCH"); }
+    out.push(']');
+    Ok((out,0))
+}
+
+// VR01 requests are length framed. One newline-terminated JSON response per
+// request. Reject malformed frames, never emit a partial successful series.
+#[unconfined]
+fn replay_stream() -> u8 {
+    use std::io::Read;
+    let mut input=std::io::stdin();
+    let mut header=[0u8;4];
+    println!("VR01");
+    loop {
+        match input.read(&mut header[..1]) { Ok(0)=>return 0, Ok(_)=>{}, Err(_)=>return 2 }
+        if input.read_exact(&mut header[1..]).is_err() { return 2; }
+        let len=crate::replay::size(&header);
+        if len==0 || len>67108864 { return 2; }
+        let mut bytes=vec![0u8;len];
+        if input.read_exact(&mut bytes).is_err() { return 2; }
+        match replay_rows(&bytes) {
+            Ok(out)=>println!("{}",out),
+            Err(code)=>println!("{{\"error\":\"{}\"}}",code),
+        }
+    }
+}
+
+fn replay_rows(data:&[u8])->Check<String>{
+    let (mut g,steps,audit,rows)=crate::replay::unpack(data)?;
+    if let Some(err)=ac_pf::island(&g,g.m()) { return Ok(failed(err,Stats::default()).0); }
+    let y=assemble(&g,g.m())?;
+    let sym=SymbolicFactor::analyze(&g,&y,&g.buses.kind)?;
+    let mut work=Workspace::new(&g,&sym);
+    let o=Options::default();
+    let mut out=String::from("[");
+    let mut stats=Stats::default();
+    for (step,row) in rows.chunks_exact(rows.len()/steps).enumerate() {
+        if let Err(code)=crate::replay::apply(&mut g,row) {
+            return Ok(format!("{{\"step\":{},\"error\":\"{}\"}}",step,code));
+        }
+        let mut v=ac_pf::initial(&g,false);
+        if let Err(err)=work.solve(&g,&y,&sym,BASE,o,&mut v,&mut stats) {
+            return Ok(format!("{{\"step\":{},\"error\":\"{}\",\"bus\":{}}}",step,err.code,err.bus));
+        }
+        let c=match certify(&g,&v,g.m(),BASE,o) {
+            Ok(c)=>c,
+            Err(err)=>return Ok(format!("{{\"step\":{},\"error\":\"{}\",\"bus\":{}}}",step,err.code,err.bus)),
+        };
+        if !c.converged || c.active!=g.m() || c.rated!=g.m() {
+            return Ok(format!("{{\"step\":{},\"error\":\"REPLAY_CERTIFICATE\",\"bus\":{}}}",step,c.worst_bus()));
+        }
+        if step>0 { out.push(','); }
+        if audit {
+            out.push('{');
+            summary(&mut out,&c,g.base);
+            write_voltage(&mut out,&g,&v);
+            out.push('}');
+        } else {
+            write!(&mut out,"[{},{},{},[",c.min_v,c.load_ratio,c.safe).unwrap();
+            let mut events=0usize;
+            for event in &c.violations {
+                if event.code=="THERMAL_MVA" {
+                    if events>0 { out.push(','); }
+                    write!(&mut out,"{}",event.id).unwrap();
+                    events+=1;
+                }
+            }
+            out.push_str("]]");
+        }
+        if out.len()>67108864 { return Err("REPLAY_RESPONSE_LIMIT"); }
+    }
+    out.push(']');
+    Ok(out)
+}

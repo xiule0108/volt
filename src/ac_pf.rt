@@ -1,0 +1,383 @@
+//! Polar Newton-Raphson with an explicit active set for reactive limits.
+#![dialect(Rust)]
+use crate::grid_ir::{Admittance, Check, Table, VerifiedGridIR, external_id};
+use crate::kirchhoff_spec::{
+    C, PQ, PV, Point, Profile, RAD, REF, derivative, limit_side, mismatch, power,
+    q_limit,
+};
+use crate::sparse_csc::{NONE, SymbolicFactor};
+use crate::sparse_lu::NumericLU;
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub tol: f64,
+    pub max_iter: usize,
+    pub q_limits: bool,
+    pub given: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            tol: 1e-8,
+            max_iter: 30,
+            q_limits: false,
+            given: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Failure {
+    pub code: &'static str,
+    pub bus: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Stats {
+    pub iterations: usize,
+    pub switched: usize,
+    pub extra_symbolic: usize,
+    pub repivots: usize,
+}
+
+pub fn initial(g: &VerifiedGridIR, given: bool) -> Vec<Point> {
+    let b = &g.buses;
+    let mut points = Vec::with_capacity(g.n());
+    for i in 0..g.n() {
+        let mut vm = if given {
+            b.vm[i]
+        } else {
+            1.0
+        };
+        let va = if given || i == g.slack {
+            b.va[i]
+        } else {
+            0.0
+        };
+        if b.kind[i] != PQ {
+            vm = b.set[i];
+        }
+        points.push(Point {
+            vm,
+            va,
+        });
+    }
+    points
+}
+
+pub fn external(g: &VerifiedGridIR, rows: &Table) -> Check<Vec<Point>> {
+    if rows.len() != g.n() {
+        return Err("VOLTAGE_COUNT");
+    }
+    let mut v = vec![
+        Point {
+            vm: 0.0,
+            va: 0.0
+        };
+        g.n()
+    ];
+    for j in 0..rows.len() {
+        let row = rows.row(j, 3)?;
+        if row.len() != 3 {
+            return Err("VOLTAGE_COLUMNS");
+        }
+        let i = g.buses.find(external_id(row[0])?)?;
+        if v[i].vm > 0.0 {
+            return Err("DUPLICATE_PHASOR");
+        }
+        v[i] = Point {
+            vm: row[1],
+            va: row[2] * RAD,
+        };
+        if !v[i].valid() {
+            return Err("VOLTAGE_VALUE");
+        }
+    }
+    Ok(v)
+}
+
+/// Connectivity is evaluated on the original multigraph. Removing one
+/// parallel circuit still leaves its peers. The first unreachable external
+/// bus is reported together with the outage's original row in the batch.
+pub fn island(g: &VerifiedGridIR, outage: usize) -> Option<Failure> {
+    let mut seen = vec![false; g.n()];
+    let mut stack = vec![g.slack];
+    seen[g.slack] = true;
+    let l = &g.lines;
+    while let Some(i) = stack.pop() {
+        for &edge in &l.incident[i] {
+            if edge == outage {
+                continue;
+            }
+            let j = if l.from[edge] == i {
+                l.to[edge]
+            } else {
+                l.from[edge]
+            };
+            if !seen[j] {
+                seen[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    for i in 0..g.n() {
+        if !seen[i] {
+            return Some(Failure {
+                code: "ISLAND",
+                bus: g.buses.id[i],
+            });
+        }
+    }
+    None
+}
+
+/// Values are preallocated per worker. The network, symbolic ordering and
+/// elimination addresses can be shared by multiple independent workers.
+pub struct Workspace {
+    pub lu: NumericLU,
+    v: Vec<C>,
+    current: Vec<C>,
+    injection: Vec<C>,
+    target: Vec<C>,
+}
+
+impl Workspace {
+    pub fn new(g: &VerifiedGridIR, symbolic: &SymbolicFactor) -> Workspace {
+        Workspace {
+            lu: NumericLU::new(&symbolic.pattern),
+            v: vec![C::default(); g.n()],
+            current: vec![C::default(); g.n()],
+            injection: vec![C::default(); g.n()],
+            target: vec![C::default(); g.n()],
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        g: &VerifiedGridIR,
+        y: &Admittance,
+        voltage: &[Point],
+    ) -> Result<(), Failure> {
+        self.current.fill(C::default());
+        for j in 0..g.n() {
+            if !voltage[j].valid() {
+                return Err(Failure {
+                    code: "INVALID_VOLTAGE",
+                    bus: g.buses.id[j],
+                });
+            }
+            let vj = voltage[j].rectangular();
+            self.v[j] = vj;
+            for k in y.ptr[j]..y.ptr[j + 1] {
+                let i = y.row[k];
+                self.current[i] = self.current[i].add(y.value[k].mul(vj));
+            }
+        }
+        for i in 0..g.n() {
+            self.injection[i] = power(self.v[i], self.current[i]);
+            if !self.injection[i].finite() {
+                return Err(Failure {
+                    code: "NONFINITE_POWER",
+                    bus: g.buses.id[i],
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn rhs(
+        &mut self,
+        g: &VerifiedGridIR,
+        symbolic: &SymbolicFactor,
+        kinds: &[u8],
+    ) -> Result<(f64, usize), Failure> {
+        self.lu.reset();
+        let mut norm = 0.0;
+        let mut worst = 0;
+        for i in 0..g.n() {
+            let delta = mismatch(kinds[i], self.target[i], self.injection[i]);
+            if !delta.finite() {
+                return Err(Failure {
+                    code: "NONFINITE_RESIDUAL",
+                    bus: g.buses.id[i],
+                });
+            }
+            let a = symbolic.angle[i];
+            let r = symbolic.magnitude[i];
+            if a != NONE {
+                self.lu.rhs[a] = delta.re;
+            }
+            if r != NONE {
+                self.lu.rhs[r] = delta.im;
+            }
+            let err = delta.re.abs().max(delta.im.abs());
+            if err > norm {
+                norm = err;
+                worst = i;
+            }
+        }
+        Ok((norm, worst))
+    }
+
+    fn jacobian(&mut self, y: &Admittance, symbolic: &SymbolicFactor, v: &[Point]) {
+        let a = &mut self.lu.a;
+        for j in 0..v.len() {
+            for k in y.ptr[j]..y.ptr[j + 1] {
+                let i = y.row[k];
+                let pair = power(self.v[i], y.value[k].mul(self.v[j]));
+                let d = derivative(pair, self.injection[i], v[j].vm, i == j);
+                let loc = symbolic.slots[k];
+                if loc.h != NONE {
+                    a[loc.h] = d.h;
+                }
+                if loc.n != NONE {
+                    a[loc.n] = d.n;
+                }
+                if loc.m != NONE {
+                    a[loc.m] = d.m;
+                }
+                if loc.l != NONE {
+                    a[loc.l] = d.l;
+                }
+            }
+        }
+    }
+
+    fn update(&self, sym: &SymbolicFactor, v: &mut [Point]) {
+        let x = &self.lu.solution;
+        for i in 0..v.len() {
+            let a = sym.angle[i];
+            let r = sym.magnitude[i];
+            let da = if a != NONE {
+                x[a]
+            } else {
+                0.0
+            };
+            let dr = if r != NONE {
+                x[r]
+            } else {
+                0.0
+            };
+            v[i] = v[i].step(da, dr);
+        }
+    }
+
+    fn newton(
+        &mut self,
+        g: &VerifiedGridIR,
+        y: &Admittance,
+        sym: &SymbolicFactor,
+        kinds: &[u8],
+        v: &mut [Point],
+        options: Options,
+        stats: &mut Stats,
+    ) -> Result<(), Failure> {
+        let mut steps = 0;
+        loop {
+            self.evaluate(g, y, v)?;
+            let (norm, worst) = self.rhs(g, sym, kinds)?;
+            if norm < options.tol {
+                return Ok(());
+            }
+            if steps >= options.max_iter {
+                return Err(Failure {
+                    code: "ITERATION_LIMIT",
+                    bus: g.buses.id[worst],
+                });
+            }
+            self.jacobian(y, sym, v);
+            let before = self.lu.repivots;
+            let solution = self.lu.solve(sym);
+            stats.repivots += self.lu.repivots - before;
+            if let Err(column) = solution {
+                let id = g.buses.id[sym.bus_at[column]];
+                return Err(Failure {
+                    code: "SINGULAR_JACOBIAN",
+                    bus: id,
+                });
+            }
+            self.update(sym, v);
+            stats.iterations += 1;
+            steps += 1;
+        }
+    }
+
+    fn clamp(
+        &mut self,
+        g: &VerifiedGridIR,
+        kinds: &mut [u8],
+        profile: Profile,
+        tolerance: f64,
+    ) -> usize {
+        let b = &g.buses;
+        let mut count = 0;
+        for i in 0..g.n() {
+            if kinds[i] != PV {
+                continue;
+            }
+            let load = profile.demand(b.demand[i]).im;
+            let qg = self.injection[i].im + load;
+            let side = limit_side(qg, b.qmin[i], b.qmax[i], tolerance);
+            if side != 0 {
+                kinds[i] = PQ;
+                self.target[i].im = q_limit(side, b.qmin[i], b.qmax[i]) - load;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn solve(
+        &mut self,
+        g: &VerifiedGridIR,
+        y: &Admittance,
+        base: &SymbolicFactor,
+        profile: Profile,
+        options: Options,
+        v: &mut [Point],
+        stats: &mut Stats,
+    ) -> Result<(), Failure> {
+        *stats = Stats::default();
+        let b = &g.buses;
+        for i in 0..g.n() {
+            self.target[i] = profile.net(b.generation[i], b.demand[i]);
+            if !self.target[i].finite() {
+                return Err(Failure {
+                    code: "PROFILE_OVERFLOW",
+                    bus: b.id[i],
+                });
+            }
+            if b.kind[i] != PQ {
+                v[i].vm = b.set[i];
+            }
+            if b.kind[i] == REF {
+                v[i].va = b.va[i];
+            }
+        }
+        self.newton(g, y, base, &b.kind, v, options, stats)?;
+        if !options.q_limits {
+            return Ok(());
+        }
+        // A bus changes type at most once per snapshot. A changed row set
+        // needs a different symbolic factor. The original one remains intact.
+        let mut kinds = b.kind.clone();
+        loop {
+            let changed = self.clamp(g, &mut kinds, profile, options.tol);
+            if changed == 0 {
+                return Ok(());
+            }
+            stats.switched += changed;
+            let active =
+                SymbolicFactor::analyze(g, y, &kinds).map_err(|code| Failure {
+                    code,
+                    bus: b.id[g.slack],
+                })?;
+            stats.extra_symbolic += 1;
+            let mut limited = Workspace::new(g, &active);
+            limited.target.copy_from_slice(&self.target);
+            limited.newton(g, y, &active, &kinds, v, options, stats)?;
+            self.injection.copy_from_slice(&limited.injection);
+        }
+    }
+}

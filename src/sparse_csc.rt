@@ -1,0 +1,312 @@
+//! Symbolic elimination of the polar Jacobian. Its pattern is structurally
+//! symmetric even with phase-shifting transformers. Values need not be.
+//! All diagonal and fill entries are retained across Newton iterations.
+#![dialect(Rust)]
+use crate::grid_ir::{Admittance, Check, VerifiedGridIR};
+use crate::kirchhoff_spec::{PQ, REF};
+use crate::verified::Schedule;
+
+pub const NONE: usize = usize::MAX;
+
+pub struct Pattern {
+    pub ptr: Vec<usize>,
+    pub row: Vec<usize>,
+    pub diag: Vec<usize>,
+    // The least higher-numbered neighbour in the filled graph is the parent.
+    pub parent: Vec<usize>,
+}
+
+impl Pattern {
+    pub fn n(&self) -> usize {
+        self.diag.len()
+    }
+
+    pub fn nnz(&self) -> usize {
+        self.row.len()
+    }
+
+    pub fn position(&self, i: usize, j: usize) -> Check<usize> {
+        if i == NONE || j == NONE {
+            return Ok(NONE);
+        }
+        let start = self.ptr[j];
+        let loc = self.row[start..self.ptr[j + 1]]
+            .binary_search(&i)
+            .map_err(|_| "SYMBOLIC_MISS")?;
+        Ok(start + loc)
+    }
+
+    fn filled(mut columns: Vec<Vec<usize>>) -> Check<Pattern> {
+        let n = columns.len();
+        let mut ptr = Vec::with_capacity(n + 1);
+        let mut diag = Vec::with_capacity(n);
+        let mut row = Vec::new();
+        let mut parent = vec![NONE; n];
+        ptr.push(0);
+        for j in 0..n {
+            let column = &mut columns[j];
+            column.push(j);
+            column.sort_unstable();
+            column.dedup();
+            let d = column.binary_search(&j).map_err(|_| "SYMBOLIC_DIAGONAL")?;
+            diag.push(row.len() + d);
+            if d + 1 < column.len() {
+                parent[j] = column[d + 1];
+            }
+            row.extend_from_slice(column);
+            ptr.push(row.len());
+        }
+        if !crate::valid_csc(n, n, row.len(), &ptr, &row) {
+            return Err("SYMBOLIC_CSC");
+        }
+        Ok(Pattern {
+            ptr,
+            row,
+            diag,
+            parent,
+        })
+    }
+}
+
+// Degree buckets with lazy removal. Each bucket is a stack, so tie breaks
+// depend only on the input order. Each pivot's live neighbours form a clique.
+pub fn eliminate(mut adj: Vec<Vec<usize>>) -> Check<(Pattern, Vec<usize>)> {
+    let n = adj.len();
+    let mut pos = vec![NONE; n];
+    let mut order = Vec::with_capacity(n);
+    let mut bins: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    let mut minimum = n;
+    for i in 0..n {
+        adj[i].sort_unstable();
+        adj[i].dedup();
+        let d = adj[i].len();
+        bins[d].push(i);
+        minimum = minimum.min(d);
+    }
+    for k in 0..n {
+        let root = loop {
+            if minimum >= n {
+                return Err("DEGREE_BUCKETS");
+            }
+            if let Some(i) = bins[minimum].pop() {
+                if pos[i] == NONE && adj[i].len() == minimum {
+                    break i;
+                }
+            } else {
+                minimum += 1;
+            }
+        };
+        pos[root] = k;
+        order.push(root);
+        let neighbours = std::mem::take(&mut adj[root]);
+        for &i in &neighbours {
+            let links = &mut adj[i];
+            let ix =
+                links.iter().position(|&v| v == root).ok_or("SYMBOLIC_ASYMMETRY")?;
+            links.swap_remove(ix);
+            for &j in &neighbours {
+                if i != j && !links.contains(&j) {
+                    links.push(j);
+                }
+            }
+            let d = links.len();
+            bins[d].push(i);
+            minimum = minimum.min(d);
+        }
+        adj[root] = neighbours;
+    }
+    // Only the upper neighbours remain in each pivot's own list.
+    let mut columns = vec![Vec::new(); n];
+    for k in 0..n {
+        for &other in &adj[order[k]] {
+            let i = pos[other];
+            columns[k].push(i);
+            columns[i].push(k);
+        }
+    }
+    Ok((Pattern::filled(columns)?, pos))
+}
+
+/// Scatter locations for Pθ, P|V|, Qθ and Q|V| respectively. Missing
+/// equations and fixed variables have no slot in the reduced system.
+#[derive(Clone, Copy)]
+pub struct Block {
+    pub h: usize,
+    pub n: usize,
+    pub m: usize,
+    pub l: usize,
+}
+
+pub struct SymbolicFactor {
+    pub pattern: Pattern,
+    pub angle: Vec<usize>,
+    pub magnitude: Vec<usize>,
+    pub bus_at: Vec<usize>,
+    pub slots: Vec<Block>,
+    // For each column update, the offsets hit by the pivot's lower rows.
+    // Reuse the indirect addresses rather than binary-searching every step.
+    pub scatter: Vec<Schedule>,
+    pub product: Schedule,
+}
+
+fn variable_count(kinds: &[u8]) -> usize {
+    let mut n = 0;
+    for &kind in kinds {
+        if kind != REF {
+            n += 1;
+        }
+        if kind == PQ {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn connect(adj: &mut [Vec<usize>], i: usize, j: usize) {
+    if i != NONE && j != NONE && i != j {
+        adj[j].push(i);
+    }
+}
+
+impl SymbolicFactor {
+    pub fn analyze(g: &VerifiedGridIR, y: &Admittance, kinds: &[u8]) -> Check<Self> {
+        let n = variable_count(kinds);
+        let mut angle = vec![NONE; g.n()];
+        let mut magnitude = vec![NONE; g.n()];
+        let mut count = 0;
+        for i in 0..g.n() {
+            if kinds[i] != REF {
+                angle[i] = count;
+                count += 1;
+            }
+            if kinds[i] == PQ {
+                magnitude[i] = count;
+                count += 1;
+            }
+        }
+        let mut graph = vec![Vec::new(); n];
+        for j in 0..g.n() {
+            for p in y.ptr[j]..y.ptr[j + 1] {
+                let i = y.row[p];
+                connect(&mut graph, angle[i], angle[j]);
+                connect(&mut graph, angle[i], magnitude[j]);
+                connect(&mut graph, magnitude[i], angle[j]);
+                connect(&mut graph, magnitude[i], magnitude[j]);
+            }
+        }
+        let (pattern, perm) = eliminate(graph)?;
+        let mut bus_at = vec![NONE; n];
+        for i in 0..g.n() {
+            if angle[i] != NONE {
+                angle[i] = perm[angle[i]];
+                bus_at[angle[i]] = i;
+            }
+            if magnitude[i] != NONE {
+                magnitude[i] = perm[magnitude[i]];
+                bus_at[magnitude[i]] = i;
+            }
+        }
+        let mut slots = Vec::with_capacity(y.row.len());
+        for j in 0..g.n() {
+            for p in y.ptr[j]..y.ptr[j + 1] {
+                let i = y.row[p];
+                slots.push(Block {
+                    h: pattern.position(angle[i], angle[j])?,
+                    n: pattern.position(angle[i], magnitude[j])?,
+                    m: pattern.position(magnitude[i], angle[j])?,
+                    l: pattern.position(magnitude[i], magnitude[j])?,
+                });
+            }
+        }
+        let scatter = make_scatter(&pattern)?;
+        let mut product = Vec::with_capacity(pattern.nnz());
+        for j in 0..n {
+            for p in pattern.ptr[j]..pattern.ptr[j + 1] {
+                product.push([p, j, pattern.row[p]]);
+            }
+        }
+        let product =
+            Schedule::make(product, pattern.nnz(), n, n).ok_or("MATVEC_INDEX")?;
+        Ok(SymbolicFactor {
+            pattern,
+            angle,
+            magnitude,
+            bus_at,
+            slots,
+            scatter,
+            product,
+        })
+    }
+}
+
+fn make_scatter(a: &Pattern) -> Check<Vec<Schedule>> {
+    // Traverse upper entries U(k,j) in increasing j. Each pivot sees the
+    // original increasing column order, then its lower rows in CSC order.
+    // Build the inverse row map just once per destination column.
+    let mut lists = Vec::with_capacity(a.n());
+    let mut next = Vec::with_capacity(a.n());
+    for k in 0..a.n() {
+        let start = a.diag[k] + 1;
+        let count = a.ptr[k + 1] - start;
+        if a.parent[k] == NONE && count != 0 {
+            return Err("SYMBOLIC_TREE");
+        }
+        next.push(start);
+        let size = count.checked_mul(count).ok_or("SCATTER_SIZE")?;
+        lists.push(Vec::with_capacity(size));
+    }
+    let mut address = vec![NONE; a.n()];
+    for j in 0..a.n() {
+        for idx in a.ptr[j]..a.ptr[j + 1] {
+            address[a.row[idx]] = idx;
+        }
+        for p in a.ptr[j]..a.diag[j] {
+            let k = a.row[p];
+            // Match every upper entry against its lower counterpart.
+            if next[k] >= a.ptr[k + 1] || a.row[next[k]] != j {
+                return Err("SYMBOLIC_ASYMMETRY");
+            }
+            next[k] += 1;
+            let dest = &mut lists[k];
+            for q in a.diag[k] + 1..a.ptr[k + 1] {
+                let d = address[a.row[q]];
+                if d == NONE {
+                    return Err("MISSING_FILL");
+                }
+                dest.push([q, p, d]);
+            }
+        }
+        for idx in a.ptr[j]..a.ptr[j + 1] {
+            address[a.row[idx]] = NONE;
+        }
+    }
+    let n = a.nnz();
+    let mut plan = Vec::with_capacity(a.n());
+    for (k, dest) in lists.into_iter().enumerate() {
+        if next[k] != a.ptr[k + 1] {
+            return Err("SYMBOLIC_ASYMMETRY");
+        }
+        plan.push(Schedule::make(dest, n, n, n).ok_or("SCATTER_INDEX")?);
+    }
+    Ok(plan)
+}
+
+// Reuse the verified elimination schedules and backward-error check for
+// the symmetric sparsity structure of the dispatch Newton equations.
+impl SymbolicFactor {
+    pub fn kkt(n: usize,entries: &[(usize,usize,f64)]) -> Check<Self> {
+        let mut adj=vec![Vec::new();n];
+        for &(i,j,_) in entries {
+            connect(&mut adj,i,j);
+            connect(&mut adj,j,i);
+        }
+        let (pattern,angle)=eliminate(adj)?;
+        let scatter=make_scatter(&pattern)?;
+        let mut steps=Vec::new();
+        for j in 0..n {
+            for p in pattern.ptr[j]..pattern.ptr[j+1] { steps.push([p,j,pattern.row[p]]); }
+        }
+        let product=Schedule::make(steps,pattern.nnz(),n,n).ok_or("KKT_INDEX")?;
+        Ok(SymbolicFactor{pattern,angle,scatter,product,bus_at:Vec::new(),magnitude:Vec::new(),slots:Vec::new()})
+    }
+}

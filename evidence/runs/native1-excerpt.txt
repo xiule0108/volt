@@ -1,0 +1,18 @@
+2026-12-21T04:55:53.6812959Z warning: matrix singular to machine precision, rcond = 1.63431e-19
+2026-12-21T04:55:53.6819859Z warning: matrix singular to machine precision, rcond = 1.63431e-20
+2026-12-21T04:56:15.7441771Z warning: matrix singular to machine precision, rcond = 3.74585e-17
+2026-12-21T04:56:15.7448438Z     volt_min_change at line 21 column 4
+2026-12-21T04:56:15.7448907Z     ties at line 20 column 18
+2026-12-21T04:56:15.7636694Z warning: matrix singular to machine precision, rcond = 3.74585e-18
+2026-12-21T04:56:15.7642905Z     volt_min_change at line 21 column 4
+2026-12-21T04:56:15.7643434Z     ties at line 20 column 18
+2026-12-21T04:56:15.7828324Z warning: matrix singular to machine precision, rcond = 3.74585e-19
+2026-12-21T04:56:15.7834552Z     volt_min_change at line 21 column 4
+2026-12-21T04:56:15.7835016Z     ties at line 20 column 18
+2026-12-21T04:56:15.8020698Z warning: matrix singular to machine precision, rcond = 3.00724e-21
+2026-12-21T04:56:15.8033394Z     volt_min_change at line 21 column 4
+2026-12-21T04:56:15.8033880Z     ties at line 20 column 18
+2026-12-21T04:56:15.8361002Z error: assert (r.success && isequal (r.gen (:, 1), c.gen (:, 1)) && isequal (r.bus (:, 1), c.bus (:, 1))) failed
+2026-12-21T04:56:15.8363349Z     volt_min_change at line 22 column 3
+2026-12-21T04:56:15.8363813Z     ties at line 20 column 18
+2026-12-21T04:57:14.9044838Z ##[error]Process completed with exit code 1.

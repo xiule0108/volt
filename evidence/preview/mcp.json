@@ -1,0 +1,337 @@
+{
+ "tools": [
+  "close_scenario",
+  "device_rows",
+  "edit_device",
+  "evaluate_grid",
+  "list_grids",
+  "open_scenario",
+  "run_scenario",
+  "undo_edit"
+ ],
+ "calls": [
+  [
+   "open_scenario",
+   "CASE_OUTSIDE_CATALOG"
+  ],
+  [
+   "open_scenario",
+   "CASE_OUTSIDE_CATALOG"
+  ],
+  [
+   "open_scenario",
+   "CASE_OUTSIDE_CATALOG"
+  ],
+  [
+   "open_scenario",
+   "CASE_OUTSIDE_CATALOG"
+  ],
+  [
+   "open_scenario",
+   "ok"
+  ],
+  [
+   "edit_device",
+   "UNIT_REQUIRED"
+  ],
+  [
+   "edit_device",
+   "UNKNOWN_DEVICE"
+  ],
+  [
+   "edit_device",
+   "VALUE_RANGE"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "edit_device",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "STALE_MODEL"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "undo_edit",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "edit_device",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "close_scenario",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "UNKNOWN_SCENARIO"
+  ],
+  [
+   "open_scenario",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "STALE_MODEL"
+  ],
+  [
+   "open_scenario",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "open_scenario",
+   "ok"
+  ],
+  [
+   "edit_device",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ],
+  [
+   "undo_edit",
+   "ok"
+  ],
+  [
+   "edit_device",
+   "ok"
+  ],
+  [
+   "run_scenario",
+   "ok"
+  ]
+ ],
+ "year": {
+  "case": "market.json",
+  "version": 0,
+  "original_sha256": "7b13ec90c3dfc18816c9b8844927a82976abfaf63d0c8d2be9cdc5dd5c34867a",
+  "steps": 8760,
+  "failures": 0,
+  "failure_rows": [],
+  "missing_limits": [],
+  "limit_status": "VIOLATION",
+  "peak_residual_pu": 8.335193646402672e-12,
+  "worst": {
+   "step": 8759,
+   "p_bus": 202,
+   "q_bus": 101
+  },
+  "violations": 4380,
+  "offset": 0,
+  "events": [
+   {
+    "step": 0,
+    "table": "lines",
+    "id": 41,
+    "winding": 0,
+    "loading_percent": 100.68122251761996,
+    "from_ka": 0.2113757488105036,
+    "to_ka": 0.2113757488105036,
+    "from_mva": 40.27248900704798,
+    "to_mva": 40.27248900704798
+   },
+   {
+    "step": 2,
+    "table": "lines",
+    "id": 41,
+    "winding": 0,
+    "loading_percent": 100.68122251761996,
+    "from_ka": 0.2113757488105036,
+    "to_ka": 0.2113757488105036,
+    "from_mva": 40.27248900704798,
+    "to_mva": 40.27248900704798
+   },
+   {
+    "step": 4,
+    "table": "lines",
+    "id": 41,
+    "winding": 0,
+    "loading_percent": 100.68122251761996,
+    "from_ka": 0.2113757488105036,
+    "to_ka": 0.2113757488105036,
+    "from_mva": 40.27248900704798,
+    "to_mva": 40.27248900704798
+   }
+  ]
+ },
+ "base": {
+  "case": "market.json",
+  "version": 0,
+  "original_sha256": "7b13ec90c3dfc18816c9b8844927a82976abfaf63d0c8d2be9cdc5dd5c34867a",
+  "steps": 1,
+  "failures": 0,
+  "failure_rows": [],
+  "missing_limits": [],
+  "limit_status": "VIOLATION",
+  "peak_residual_pu": 0,
+  "worst": {
+   "step": 0,
+   "p_bus": 101,
+   "q_bus": 101
+  },
+  "violations": 1,
+  "offset": 0,
+  "events": [
+   {
+    "step": 0,
+    "table": "lines",
+    "id": 41,
+    "winding": 0,
+    "loading_percent": 100.68122251761996,
+    "from_ka": 0.2113757488105036,
+    "to_ka": 0.2113757488105036,
+    "from_mva": 40.27248900704798,
+    "to_mva": 40.27248900704798
+   }
+  ]
+ },
+ "changed": {
+  "case": "market.json",
+  "version": 1,
+  "original_sha256": "7b13ec90c3dfc18816c9b8844927a82976abfaf63d0c8d2be9cdc5dd5c34867a",
+  "steps": 1,
+  "failures": 0,
+  "failure_rows": [],
+  "missing_limits": [],
+  "limit_status": "PASS",
+  "peak_residual_pu": 0,
+  "worst": {
+   "step": 0,
+   "p_bus": 101,
+   "q_bus": 101
+  },
+  "violations": 0,
+  "offset": 0,
+  "events": []
+ },
+ "restored": {
+  "case": "market.json",
+  "version": 2,
+  "original_sha256": "7b13ec90c3dfc18816c9b8844927a82976abfaf63d0c8d2be9cdc5dd5c34867a",
+  "steps": 1,
+  "failures": 0,
+  "failure_rows": [],
+  "missing_limits": [],
+  "limit_status": "VIOLATION",
+  "peak_residual_pu": 0,
+  "worst": {
+   "step": 0,
+   "p_bus": 101,
+   "q_bus": 101
+  },
+  "violations": 1,
+  "offset": 0,
+  "events": [
+   {
+    "step": 0,
+    "table": "lines",
+    "id": 41,
+    "winding": 0,
+    "loading_percent": 100.68122251761996,
+    "from_ka": 0.2113757488105036,
+    "to_ka": 0.2113757488105036,
+    "from_mva": 40.27248900704798,
+    "to_mva": 40.27248900704798
+   }
+  ]
+ },
+ "missing": {
+  "case": "missing.json",
+  "version": 0,
+  "original_sha256": "9fbceef4b0f4312d163f1c195e239e1f1d2a3a10d6a7abe9f6f10afac8193384",
+  "steps": 1,
+  "failures": 0,
+  "failure_rows": [],
+  "missing_limits": [
+   [
+    "lines",
+    41
+   ]
+  ],
+  "limit_status": "INCOMPLETE",
+  "peak_residual_pu": 0,
+  "worst": {
+   "step": 0,
+   "p_bus": 101,
+   "q_bus": 101
+  },
+  "violations": 0,
+  "offset": 0,
+  "events": []
+ },
+ "island": {
+  "case": "substation.json",
+  "version": 1,
+  "original_sha256": "b9599998651261dca233807b48d37e1d5e753ef3877a6642b67cfe60a09a808a",
+  "steps": 1,
+  "failures": 1,
+  "failure_rows": [
+   {
+    "step": 0,
+    "code": "ISLAND",
+    "bus": 103
+   }
+  ],
+  "missing_limits": [],
+  "limit_status": "FAILED",
+  "peak_residual_pu": null,
+  "worst": null,
+  "violations": 0,
+  "offset": 0,
+  "events": []
+ },
+ "gen": {
+  "version": 3,
+  "table": "generators",
+  "id": 22,
+  "field": "max_mw",
+  "old": 100,
+  "value": 90.0,
+  "unit": "MW"
+ },
+ "trafo": {
+  "case": "substation.json",
+  "version": 3,
+  "original_sha256": "b9599998651261dca233807b48d37e1d5e753ef3877a6642b67cfe60a09a808a",
+  "steps": 1,
+  "failures": 0,
+  "failure_rows": [],
+  "missing_limits": [],
+  "limit_status": "PASS",
+  "peak_residual_pu": 8.009970464684102e-11,
+  "worst": {
+   "step": 0,
+   "p_bus": 304,
+   "q_bus": 304
+  },
+  "violations": 0,
+  "offset": 0,
+  "events": []
+ }
+}

@@ -1,0 +1,88 @@
+//! Projection onto a small active set in generator space. The normal of
+//! row zero is total supply. Other rows are upper bounds in signed form.
+#![dialect(Rust)]
+use crate::grid_ir::Check;
+
+pub struct Cut { pub a:Vec<f64>, pub b:f64, pub margin:f64 }
+
+fn dot(a:&[f64],b:&[f64]) -> f64 {
+    let mut v=0.0;
+    for i in 0..a.len() { v+=a[i]*b[i]; }
+    v
+}
+
+// Modified Gram-Schmidt with reorthogonalization. Reject dependent faces
+// and fall back to the full quadratic program instead of perturbing a bid.
+pub fn nearest(anchor:&[f64],bounds:&[(f64,f64)],cuts:&mut Vec<Cut>) -> Check<(Vec<f64>,f64)> {
+    // Exact substitution of binding bounds leaves only the balance and
+    // active line normals in the dense orthogonalization.
+    let mut at=vec![0i32;anchor.len()];
+    for k in 0..anchor.len() {
+        if bounds[k].0==bounds[k].1 { at[k]=2; }
+    }
+    for _ in 0..64 {
+        let mut q:Vec<Vec<f64>>=Vec::new();
+        let mut lower:Vec<Vec<f64>>=Vec::new();
+        let mut coeff=Vec::new();
+        let mut p=anchor.to_vec();
+        for k in 0..p.len() {
+            if at[k]!=0 { p[k]=if at[k]<0 {bounds[k].0} else {bounds[k].1}; }
+        }
+        for (i,c) in cuts.iter().enumerate() {
+            let mut v=c.a.clone();
+            for k in 0..v.len() { if at[k]!=0 { v[k]=0.0; } }
+            let mut r=vec![0.0;i+1];
+            for _ in 0..2 {
+                for j in 0..i {
+                    let h=dot(&v,&q[j]);
+                    r[j]+=h;
+                    for k in 0..v.len() { v[k]-=h*q[j][k]; }
+                }
+            }
+            let d=dot(&v,&v).sqrt();
+            if !d.is_finite() || d<1e-10 { return Err("PROJECTION_RANK"); }
+            r[i]=d;
+            for t in &mut v { *t/=d; }
+            let s=(dot(&p,&c.a)-c.b+c.margin)/d;
+            if !s.is_finite() { return Err("PROJECTION_RANGE"); }
+            for k in 0..p.len() { p[k]-=s*v[k]; }
+            q.push(v); lower.push(r); coeff.push(s);
+        }
+        let mut remove=0;
+        let mut negative=0.0;
+        for i in (0..cuts.len()).rev() {
+            let v=coeff[i]/lower[i][i];
+            coeff[i]=v;
+            if !v.is_finite() { return Err("PROJECTION_RANGE"); }
+            if i>0 && v<negative { negative=v; remove=i; }
+            for j in 0..i { coeff[j]-=lower[i][j]*v; }
+        }
+        if remove>0 { cuts.remove(remove); continue; }
+        let mut changed=false;
+        for k in 0..p.len() {
+            if p[k]<bounds[k].0 { at[k]=-1; changed=true; }
+            if p[k]>bounds[k].1 { at[k]=1; changed=true; }
+        }
+        if changed { continue; }
+        let mut err=0.0f64;
+        for (i,c) in cuts.iter().enumerate() {
+            let gap=dot(&p,&c.a)-c.b;
+            let comp=gap*coeff[i];
+            if !gap.is_finite() || !comp.is_finite() { return Err("PROJECTION_RANGE"); }
+            err=err.max(gap.abs()).max(comp.abs());
+        }
+        for k in 0..p.len() {
+            let mut d=p[k]-anchor[k];
+            for (i,c) in cuts.iter().enumerate() { d+=c.a[k]*coeff[i]; }
+            if !d.is_finite() { return Err("PROJECTION_RANGE"); }
+            if (at[k]==1 && d>0.0) || (at[k]==-1 && d<0.0) {
+                at[k]=0;
+                changed=true;
+            } else if at[k]==0 { err=err.max(d.abs()); }
+        }
+        if changed { continue; }
+        if err<1e-10 { return Ok((p,err)); }
+        return Err("PROJECTION_KKT");
+    }
+    Err("PROJECTION_ACTIVE_SET")
+}

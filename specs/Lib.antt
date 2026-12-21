@@ -1,0 +1,129 @@
+from RattleGenerated.Prelude use List, Some, [], ℕ, ⊤, length, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌
+from native.List use get_elem?, get_or
+from RattleIeee.Float use Float
+from RattleIeee.Compare use lt, le
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
+from Rattle.core.specs.Numbers.F64 use zero, abs
+from std.Bool use Bool, true, false
+from RattleIeee.Float use canonicalize, binary64
+from RattleIeee.Arithmetic use add, sub, mul, div, mul_add
+
+abbrev pub Real64 : Type 0
+Real64 = Float
+
+abbrev pub origin : Float
+origin = zero
+
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below _ [] = ⊤
+Below n (x ∷ xs) = (x < n) × Below n xs
+
+abbrev pub Ordered : ℕ → List ℕ → Type 0
+Ordered _ [] = ⊤
+Ordered p (x ∷ xs) = (p ≤ x) × Ordered x xs
+
+abbrev pub Csc : ℕ → ℕ → ℕ → List ℕ → List ℕ → Type 0
+Csc m n size ptr row =
+    (length ptr ≡ n + 1) × (get_elem? ptr 0 ≡ Some 0) × Ordered 0 ptr
+    × (get_elem? ptr n ≡ Some size) × (length row ≡ size) × Below m row
+
+abbrev pub Slack : List ℕ → ℕ → Type 0
+Slack types s = (s < length types) × (get_elem? types s ≡ Some 3)
+
+abbrev pub Denom : Float → Type 0
+Denom d = (is_finite d ≡ true) × (lt zero (abs d) ≡ true)
+
+abbrev pub strict : Float → Float → Bool
+strict = lt
+
+abbrev pub within : Float → Float → Bool
+within = le
+
+
+abbrev pub Fma : Float → Float → Float → Float → Type 0
+Fma a b c r = canonicalize r ≡ mul_add binary64 a b c
+
+abbrev pub Balance : Float → Float → Float → Float → Type 0
+Balance p q v tol =
+    (is_finite tol ≡ true) × (lt zero tol ≡ true)
+    × (lt (abs p) tol ≡ true) × (lt (abs q) tol ≡ true) × (lt (abs v) tol ≡ true)
+
+abbrev pub Interval : Float → Float → Float → Type 0
+Interval low x high = (is_finite x ≡ true) × (le low x ≡ true) × (le x high ≡ true)
+
+abbrev pub Thermal : Float → Float → Float → Type 0
+Thermal a b limit =
+    (lt zero limit ≡ true) × (is_finite limit ≡ true)
+    × (le (abs a) limit ≡ true) × (le (abs b) limit ≡ true)
+
+abbrev pub Steps : ℕ → ℕ → ℕ → List (List ℕ) → Type 0
+Steps _ _ _ [] = ⊤
+Steps x y z (s ∷ rest) =
+    (get_or s 0 0 < x) × (get_or s 1 0 < y) × (get_or s 2 0 < z) × Steps x y z rest
+
+abbrev pub EveryBalance : Float → List (List Float) → Type 0
+EveryBalance _ [] = ⊤
+EveryBalance tol (r ∷ rest) =
+    Balance (get_or r 0 zero) (get_or r 1 zero) (get_or r 2 zero) tol × EveryBalance tol rest
+
+abbrev pub Box : Bool → List Float → Type 0
+Box true r = Thermal (get_or r 0 zero) (get_or r 1 zero) (get_or r 2 zero)
+Box false r = Interval (get_or r 0 zero) (get_or r 1 zero) (get_or r 2 zero)
+
+abbrev pub EveryBox : Bool → List (List Float) → Type 0
+EveryBox _ [] = ⊤
+EveryBox heat (r ∷ rest) = Box heat r × EveryBox heat rest
+
+-- A successful status is a quantified statement over all supplied rows.
+abbrev pub Decision : ℕ → ℕ → Float → List (List Float) → List (List Float)
+                  → List (List Float) → ℕ → Type 0
+Decision buses active tol errors bounds lines result =
+    (result ≤ 2)
+    × (0 < result → (length errors ≡ buses) × EveryBalance tol errors)
+    × (result ≡ 2 → (length lines ≡ active) × (buses ≤ length bounds)
+         × EveryBox false bounds × EveryBox true lines)
+
+-- The quotient is admitted only for finite operands, nonzero denominator,
+-- and a finite rounded binary64 result. NaN payloads are immaterial.
+abbrev pub Ratio : Float → Float → Float → Type 0
+Ratio n d q = Denom d × (is_finite n ≡ true) × (is_finite q ≡ true)
+    × (canonicalize q ≡ div binary64 (canonicalize n) (canonicalize d))
+
+abbrev pub Product : Float → Float → Float
+Product a b = mul binary64 (canonicalize a) (canonicalize b)
+
+abbrev pub Active : Float → Float → Float → Float → Float → Type 0
+Active vr vi ir ii p = canonicalize p ≡ add binary64 (Product vr ir) (Product vi ii)
+
+abbrev pub Reactive : Float → Float → Float → Float → Float → Type 0
+Reactive vr vi ir ii q = canonicalize q ≡ sub binary64 (Product vi ir) (Product vr ii)
+
+abbrev pub Delta : Float → Float → Float → Type 0
+Delta specified computed r = canonicalize r ≡ sub binary64 (canonicalize specified) (canonicalize computed)
+
+abbrev pub Small : Float → List Float → Type 0
+Small _ [] = ⊤
+Small limit (x ∷ xs) = (is_finite x ≡ true) × (le (abs x) limit ≡ true) × Small limit xs
+
+abbrev pub Scaled : Float → Float → Float → Type 0
+Scaled x factor y = canonicalize y ≡ Product x factor
+
+abbrev pub Contribution : Float → Float → Float → Type 0
+Contribution x y z = canonicalize z ≡ add binary64 (canonicalize x) (canonicalize y)
+
+abbrev pub InteriorPair : Float → Float → Type 0
+InteriorPair s z = (is_finite s ≡ true) × (is_finite z ≡ true)
+    × (lt zero s ≡ true) × (lt zero z ≡ true)
+
+abbrev pub KKT : Float → Float → Float → Float → Type 0
+KKT p d c t = Balance p d c t × (le zero p ≡ true) × (le zero d ≡ true) × (le zero c ≡ true)
+
+abbrev pub SuccessorRows : ℕ → List ℕ → Type 0
+SuccessorRows _ [] = ⊤
+SuccessorRows k (x ∷ xs) = (x ≡ k) × SuccessorRows (k + 1) xs
+
+-- The circuit row is ordered. Boundedness alone permits two sending ends.
+abbrev pub Terminals : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Terminals sending receiving k count i j =
+    (get_elem? sending k ≡ Some i) × (get_elem? receiving k ≡ Some j)
+    × (i < count) × (j < count)

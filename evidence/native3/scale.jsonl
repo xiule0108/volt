@@ -1,0 +1,9 @@
+{"task":"conditioning","factor":100,"ok":false,"mw":1.3106877361224179e-8,"ids":true,"message":"OPF failed","iterations":17,"final":[4.3374882951040065e-13,1.969629962888225e-9,1.6370631126227753e-13,0]}
+{"task":"conditioning","factor":1,"ok":true,"mw":1.3305729851254e-8,"ids":true,"message":"Converged","iterations":17,"final":[6.789861674213106e-14,8.004651059912678e-14,1.661028372357535e-11,1.1085283108540875e-15]}
+{"task":"conditioning","factor":0.1,"ok":true,"mw":1.5856002733016795e-8,"ids":true,"message":"Converged","iterations":20,"final":[3.747306470868768e-14,2.841483782157429e-12,1.9780077707284558e-12,2.996785273630573e-15]}
+{"task":"conditioning","factor":10,"ok":true,"mw":5.898371568946459e-9,"ids":true,"message":"Converged","iterations":15,"final":[3.718257583497545e-14,4.850236366238719e-12,7.363453809304331e-11,8.869848125376729e-16]}
+{"task":"conditioning","factor":0.01,"ok":true,"mw":0.0019129667913162508,"ids":true,"message":"Converged","iterations":19,"final":[5.0115645814616478e-14,1.7886633074526829e-11,4.748833402658694e-11,3.808312548939436e-12]}
+{"task":"conditioning","factor":0.001,"ok":true,"mw":0.01731838321078527,"ids":true,"message":"Converged","iterations":19,"final":[3.991222514045495e-14,2.6778993916740364e-12,4.0598132344615519e-11,5.272437633841452e-11]}
+{"task":"conditioning","factor":1000,"ok":false,"mw":3.986160521662896e-7,"ids":true,"message":"OPF failed","iterations":21,"final":[1.1234707710582824e-11,5.108692154982833e-8,4.23740239244577e-14,0]}
+{"task":"conditioning","factor":10000,"ok":false,"mw":0.00000569261943184074,"ids":true,"message":"OPF failed","iterations":25,"final":[8.009816588188368e-11,3.6431623248627916e-7,3.023974760569835e-14,0]}
+{"task":"issued_plan","mw":2.5011104298755527e-12,"cost":6.111804395914078e-10,"price":9.259260025373806e-14,"balance":3.1037394876420876e-12}

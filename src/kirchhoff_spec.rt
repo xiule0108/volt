@@ -1,0 +1,357 @@
+//! Executable definitions shared by the compiler and the independent checker.
+//! Voltages are line-to-line RMS per unit. S is three-phase complex power.
+//! S > 0 denotes injection into the network, demand is stored as withdrawal.
+#![dialect(Rust)]
+
+pub const PQ: u8 = 1;
+pub const PV: u8 = 2;
+pub const REF: u8 = 3;
+pub const RAD: f64 = 0.017453292519943295;
+
+#[derive(Clone, Copy, Default)]
+pub struct C {
+    pub re: f64,
+    pub im: f64,
+}
+
+pub fn complex(re: f64, im: f64) -> C {
+    C {
+        re,
+        im,
+    }
+}
+
+impl C {
+    pub fn add(self, rhs: C) -> C {
+        complex(self.re + rhs.re, self.im + rhs.im)
+    }
+
+    pub fn sub(self, rhs: C) -> C {
+        complex(self.re - rhs.re, self.im - rhs.im)
+    }
+
+    pub fn mul(self, rhs: C) -> C {
+        complex(
+            self.re * rhs.re - self.im * rhs.im,
+            self.re * rhs.im + self.im * rhs.re,
+        )
+    }
+
+    pub fn scale(self, k: f64) -> C {
+        complex(self.re * k, self.im * k)
+    }
+
+    pub fn conj(self) -> C {
+        complex(self.re, -self.im)
+    }
+
+    pub fn norm(self) -> f64 {
+        (self.re * self.re + self.im * self.im).sqrt()
+    }
+
+    pub fn finite(self) -> bool {
+        self.re.is_finite() && self.im.is_finite()
+    }
+
+    // Use the larger component as the real pivot, avoiding r²+x² overflow.
+    // Screen both the input and the normalized denominator before division.
+    pub fn quotient(self, d: C) -> Option<C> {
+        if !d.finite() || (d.re == 0.0 && d.im == 0.0) {
+            return None;
+        }
+        let (z, top) = if d.re.abs() >= d.im.abs() {
+            let t = crate::verified::quotient(d.im, d.re)?;
+            (d.re + t * d.im, complex(self.re + self.im * t, self.im - self.re * t))
+        } else {
+            let t = crate::verified::quotient(d.re, d.im)?;
+            (d.im + t * d.re, complex(self.re * t + self.im, self.im * t - self.re))
+        };
+        if !crate::denominator(z) {
+            return None;
+        }
+        let value = top.scale(crate::verified::quotient(1.0, z)?);
+        if value.finite() {
+            Some(value)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn phasor(magnitude: f64, angle: f64) -> C {
+    let (s, c) = angle.sin_cos();
+    complex(magnitude * c, magnitude * s)
+}
+
+// Physical adapters. MATPOWER already supplies branch series impedance and
+// charging in p.u., including when the optional kV base has been left zero.
+pub fn base_ohm(kv: f64, mva: f64) -> Option<f64> {
+    if kv > 0.0 && mva > 0.0 {
+        let z = kv * kv / mva;
+        if z.is_finite() && z > 0.0 {
+            return Some(z);
+        }
+    }
+    None
+}
+
+pub fn series_pu(ohm: C, base_kv: f64, base_mva: f64) -> Option<C> {
+    ohm.quotient(complex(base_ohm(base_kv, base_mva)?, 0.0))
+}
+
+pub fn shunt_pu(siemens: C, base_kv: f64, base_mva: f64) -> Option<C> {
+    let y = siemens.scale(base_ohm(base_kv, base_mva)?);
+    if y.finite() {
+        Some(y)
+    } else {
+        None
+    }
+}
+
+// GS is MW consumed, BS is MVAr supplied at 1 p.u.
+pub fn bus_shunt(gs: f64, bs: f64, base: f64) -> C {
+    complex(gs / base, bs / base)
+}
+
+#[derive(Clone, Copy)]
+pub struct Stamp {
+    pub ff: C,
+    pub ft: C,
+    pub tf: C,
+    pub tt: C,
+}
+
+/// With a = tap * exp(j*shift), the current at the sending terminal is
+/// (y + (g+jb)/2) * Vf / |a|² - y * Vt / conj(a). The reverse current uses a.
+/// A zero in the MATPOWER tap field is the unit-ratio convention.
+pub fn pi(r: f64, x: f64, g: f64, b: f64, tap: f64, shift: f64) -> Option<Stamp> {
+    if tap < 0.0 {
+        return None;
+    }
+    let tau = if tap == 0.0 {
+        1.0
+    } else {
+        tap
+    };
+    let a = phasor(tau, RAD * shift);
+    let y = complex(1.0, 0.0).quotient(complex(r, x))?;
+    let tt = y.add(complex(0.5 * g, 0.5 * b));
+    let ff = tt.quotient(a.mul(a.conj()))?;
+    let ft = y.scale(-1.0).quotient(a.conj())?;
+    let tf = y.scale(-1.0).quotient(a)?;
+    if !tt.finite() || (y.re == 0.0 && y.im == 0.0) {
+        return None;
+    }
+    Some(Stamp {
+        ff,
+        ft,
+        tf,
+        tt,
+    })
+}
+
+pub fn power(v: C, current: C) -> C {
+    complex(
+        crate::verified::active(v.re, v.im, current.re, current.im),
+        crate::verified::reactive(v.re, v.im, current.re, current.im),
+    )
+}
+
+pub fn thermal_mva(sf: C, st: C, base_mva: f64) -> f64 {
+    sf.norm().max(st.norm()) * base_mva
+}
+
+/// A slack has two voltage constraints, a PV has a P equation and |V|,
+/// a PQ has both P and Q equations. A limited PV uses the PQ row set.
+pub fn mismatch(kind: u8, target: C, actual: C) -> C {
+    let d = target.sub(actual);
+    if kind == REF {
+        C::default()
+    } else if kind == PV {
+        complex(d.re, 0.0)
+    } else {
+        d
+    }
+}
+
+/// Forecast multipliers act on load P, load Q and scheduled generator P.
+/// The reference generator still supplies the remaining active imbalance.
+#[derive(Clone, Copy)]
+pub struct Profile {
+    pub load_p: f64,
+    pub load_q: f64,
+    pub source_p: f64,
+    pub source_q: f64,
+}
+
+pub const BASE: Profile = Profile {
+    load_p: 1.0,
+    load_q: 1.0,
+    source_p: 1.0,
+    source_q: 1.0,
+};
+
+impl Profile {
+    pub fn demand(self, nominal: C) -> C {
+        complex(self.load_p * nominal.re, self.load_q * nominal.im)
+    }
+
+    pub fn net(self, generation: C, demand: C) -> C {
+        let load = self.demand(demand);
+        complex(
+            self.source_p * generation.re - load.re,
+            self.source_q * generation.im - load.im,
+        )
+    }
+}
+
+/// Independent of angle wrapping. The reference angle is compared modulo 2π.
+pub fn angle_distance(a: f64, b: f64) -> f64 {
+    let (s, c) = (a - b).sin_cos();
+    s.atan2(c).abs()
+}
+
+pub fn principal(angle: f64) -> f64 {
+    let (s, c) = angle.sin_cos();
+    s.atan2(c)
+}
+
+/// The limit side is expressed in terms of injection into the bus.
+/// Reactive generator power includes local demand. The bus shunt is already
+/// in Y and must not be charged again to the right hand side.
+pub fn limit_side(qgen: f64, qmin: f64, qmax: f64, tolerance: f64) -> i8 {
+    if qgen > qmax + tolerance {
+        1
+    } else if qgen < qmin - tolerance {
+        -1
+    } else {
+        0
+    }
+}
+
+pub fn q_limit(side: i8, qmin: f64, qmax: f64) -> f64 {
+    if side > 0 {
+        qmax
+    } else {
+        qmin
+    }
+}
+
+/// Reconstruct the PV/PQ regime from the external phasor. At Qmax the
+/// generator can no longer raise voltage to its setpoint. At Qmin it
+/// cannot lower it further. Values on the knee satisfy either equation.
+pub fn regulated_side(vm: f64, setpoint: f64, tol: f64) -> i8 {
+    if vm < setpoint - tol {
+        1
+    } else if vm > setpoint + tol {
+        -1
+    } else {
+        0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub vm: f64,
+    pub va: f64,
+}
+
+impl Point {
+    pub fn valid(self) -> bool {
+        self.vm > 0.0 && self.vm.is_finite() && self.va.is_finite()
+    }
+
+    pub fn rectangular(self) -> C {
+        phasor(self.vm, self.va)
+    }
+
+    pub fn step(self, angle: f64, magnitude: f64) -> Point {
+        // Newton's increment is unconstrained. Negative polar radius maps
+        // to the same phasor on the opposite ray, as in V=Vm*exp(j*Va).
+        let mut vm = self.vm + magnitude;
+        let mut va = self.va + angle;
+        if vm < 0.0 {
+            vm = -vm;
+            va += 3.141592653589793;
+        }
+        Point {
+            vm,
+            va,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Derivative {
+    pub h: f64,
+    pub n: f64,
+    pub m: f64,
+    pub l: f64,
+}
+
+/// Rectangular product V_i conj(Y_ij V_j) differentiates to -j times
+/// itself with respect to θ_j when i != j. Differentiating the left V_i
+/// adds j S_i on the diagonal. The radial derivative is divided by |V_j|.
+pub fn derivative(pair: C, injection: C, vj: f64, diagonal: bool) -> Derivative {
+    if diagonal {
+        Derivative {
+            h: pair.im - injection.im,
+            n: (pair.re + injection.re) / vj,
+            m: injection.re - pair.re,
+            l: (pair.im + injection.im) / vj,
+        }
+    } else {
+        Derivative {
+            h: pair.im,
+            n: pair.re / vj,
+            m: -pair.re,
+            l: pair.im / vj,
+        }
+    }
+}
+
+/// Physical branch data retained alongside the sparse stamp. The audit path
+/// can re-evaluate the line model at a given operating point without looking
+/// at Yff, Yft, Ytf, Ytt or the merged Y matrix.
+#[derive(Clone, Copy)]
+pub struct Circuit {
+    pub r: f64,
+    pub x: f64,
+    pub conductance: f64,
+    pub charging: f64,
+    pub ratio: f64,
+    pub degrees: f64,
+}
+
+impl Circuit {
+    pub fn stamp(self) -> Option<Stamp> {
+        pi(self.r, self.x, self.conductance, self.charging, self.ratio, self.degrees)
+    }
+
+    /// Move the from-side potential across an ideal complex transformer.
+    /// The series current is determined by the actual voltage drop, with
+    /// half the charging at each terminal. Return to the bus side by the
+    /// conjugate tap, preserving apparent power across the ideal device.
+    pub fn flow(self, vf: C, vt: C) -> Option<(C, C)> {
+        let ratio = if self.ratio == 0.0 {
+            1.0
+        } else {
+            self.ratio
+        };
+        let tap = phasor(ratio, self.degrees * RAD);
+        let inner = vf.quotient(tap)?;
+        let drop = inner.sub(vt);
+        let series = drop.quotient(complex(self.r, self.x))?;
+        let half = complex(self.conductance * 0.5, self.charging * 0.5);
+        let from_inner = series.add(half.mul(inner));
+        let sending = from_inner.quotient(tap.conj())?;
+        let receiving = half.mul(vt).sub(series);
+        let sf = power(vf, sending);
+        let st = power(vt, receiving);
+        if sf.finite() && st.finite() {
+            Some((sf, st))
+        } else {
+            None
+        }
+    }
+}

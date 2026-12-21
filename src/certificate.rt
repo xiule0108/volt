@@ -1,0 +1,308 @@
+//! Independent check of a supplied phasor. This module has no access to
+//! Newton's Jacobian, its residual, the sparse admittance or a solver flag.
+#![dialect(Rust)]
+use crate::ac_pf::{Failure, Options};
+use crate::grid_ir::VerifiedGridIR;
+use crate::kirchhoff_spec::{
+    C, PQ, PV, Point, Profile, REF, angle_distance, power, q_limit, regulated_side,
+    thermal_mva,
+};
+
+#[derive(Clone, Copy)]
+pub struct Violation {
+    pub code: &'static str,
+    pub id: usize,
+    pub value: f64,
+    pub limit: f64,
+}
+
+#[derive(Default)]
+pub struct KirchhoffSafetyCertificate {
+    pub converged: bool,
+    pub safe: bool,
+    pub p: f64,
+    pub q: f64,
+    pub fixed: f64,
+    pub p_bus: usize,
+    pub q_bus: usize,
+    pub fixed_bus: usize,
+    pub min_v: f64,
+    pub max_v: f64,
+    pub min_bus: usize,
+    pub max_bus: usize,
+    pub active: usize,
+    pub rated: usize,
+    pub load_ratio: f64,
+    pub worst_line: usize,
+    pub violations: Vec<Violation>,
+    pub limited: Vec<usize>,
+    bounds: Vec<[f64; 3]>,
+    lines: Vec<[f64; 3]>,
+}
+
+impl KirchhoffSafetyCertificate {
+    pub fn status(&self) -> &'static str {
+        if self.safe {
+            "VERIFIED_SAFE"
+        } else if self.converged {
+            "VERIFIED_CONVERGED"
+        } else {
+            "RESIDUAL_FAILURE"
+        }
+    }
+
+    pub fn worst_bus(&self) -> usize {
+        if self.fixed > self.p.max(self.q) {
+            self.fixed_bus
+        } else if self.q > self.p {
+            self.q_bus
+        } else {
+            self.p_bus
+        }
+    }
+
+    fn inspect_line(
+        &mut self,
+        id: usize,
+        rating: f64,
+        sf: C,
+        st: C,
+        base: f64,
+    ) -> bool {
+        self.active += 1;
+        if !sf.finite() || !st.finite() {
+            return false;
+        }
+        if rating == 0.0 {
+            return true;
+        }
+        self.rated += 1;
+        let peak = thermal_mva(sf, st, base);
+        let ratio = peak / rating;
+        if !ratio.is_finite() {
+            return false;
+        }
+        if self.rated == 1 || ratio > self.load_ratio {
+            self.load_ratio = ratio;
+            self.worst_line = id;
+        }
+        self.lines.push([sf.norm() * base, st.norm() * base, rating]);
+        if !crate::thermal(sf.norm() * base, st.norm() * base, rating) {
+            self.violations.push(Violation {
+                code: "THERMAL_MVA",
+                id,
+                value: peak,
+                limit: rating,
+            });
+        }
+        true
+    }
+
+    fn voltage_bounds(&mut self, g: &VerifiedGridIR, i: usize, vm: f64) {
+        let b = &g.buses;
+        let id = b.id[i];
+        if i == 0 || vm < self.min_v {
+            self.min_v = vm;
+            self.min_bus = id;
+        }
+        if i == 0 || vm > self.max_v {
+            self.max_v = vm;
+            self.max_bus = id;
+        }
+        self.bounds.push([b.vmin[i], vm, b.vmax[i]]);
+        if !crate::inside(b.vmin[i], vm, b.vmax[i]) {
+            let low = vm < b.vmin[i];
+            self.violations.push(Violation {
+                code: if low {
+                    "LOW_VOLTAGE"
+                } else {
+                    "HIGH_VOLTAGE"
+                },
+                id,
+                value: vm,
+                limit: if low {
+                    b.vmin[i]
+                } else {
+                    b.vmax[i]
+                },
+            });
+        }
+    }
+
+    fn reactive_bounds(&mut self, g: &VerifiedGridIR, i: usize, q: f64, eps: f64) {
+        let b = &g.buses;
+        if b.sources[i] == 0 {
+            return;
+        }
+        self.bounds.push([b.qmin[i] - eps, q, b.qmax[i] + eps]);
+        if !crate::inside(b.qmin[i] - eps, q, b.qmax[i] + eps) {
+            let low = q < b.qmin[i];
+            self.violations.push(Violation {
+                code: if low {
+                    "Q_MIN_MVAR"
+                } else {
+                    "Q_MAX_MVAR"
+                },
+                id: b.id[i],
+                value: q * g.base,
+                limit: (if low {
+                    b.qmin[i]
+                } else {
+                    b.qmax[i]
+                }) * g.base,
+            });
+        }
+    }
+
+    fn inspect_bus(
+        &mut self,
+        g: &VerifiedGridIR,
+        i: usize,
+        point: Point,
+        injection: C,
+        scale: Profile,
+        options: Options,
+        checks: &mut Vec<[f64; 3]>,
+    ) -> bool {
+        let b = &g.buses;
+        let id = b.id[i];
+        let kind = b.kind[i];
+        let demand = scale.demand(b.demand[i]);
+        let generation = injection.add(demand);
+        let target = scale.net(b.generation[i], b.demand[i]);
+        if !target.finite() || !generation.finite() {
+            return false;
+        }
+        self.voltage_bounds(g, i, point.vm);
+        self.reactive_bounds(g, i, generation.im, options.tol);
+        let mut dp = 0.0;
+        let mut dq = 0.0;
+        let mut dv = 0.0;
+        if kind != REF {
+            dp = crate::verified::delta(target.re, injection.re).abs();
+        }
+        if kind == PQ {
+            dq = crate::verified::delta(target.im, injection.im).abs();
+        } else if kind == REF {
+            dv = (point.vm - b.set[i]).abs().max(angle_distance(point.va, b.va[i]));
+        } else if kind == PV {
+            // Infer the active regime from the supplied phasor, including
+            // complementarity. An external status cannot waive a constraint.
+            let side = regulated_side(point.vm, b.set[i], options.tol);
+            if options.q_limits && side != 0 {
+                let bound = q_limit(side, b.qmin[i], b.qmax[i]);
+                if !bound.is_finite() {
+                    dv = (point.vm - b.set[i]).abs();
+                } else {
+                    dq = (generation.im - bound).abs();
+                    self.limited.push(id);
+                }
+            } else {
+                dv = (point.vm - b.set[i]).abs();
+                if options.q_limits {
+                    dq = (generation.im - b.qmax[i])
+                        .max(b.qmin[i] - generation.im)
+                        .max(0.0);
+                }
+            }
+        }
+        if !dp.is_finite() || !dq.is_finite() || !dv.is_finite() {
+            return false;
+        }
+        checks.push([dp, dq, dv]);
+        if self.p_bus == 0 || dp > self.p {
+            self.p = dp;
+            self.p_bus = id;
+        }
+        if self.q_bus == 0 || dq > self.q {
+            self.q = dq;
+            self.q_bus = id;
+        }
+        if self.fixed_bus == 0 || dv > self.fixed {
+            self.fixed = dv;
+            self.fixed_bus = id;
+        }
+        true
+    }
+}
+
+/// Verify by summing both terminal powers with the bus shunt, independently
+/// of fill order, sparse merges and all linear solver state.
+pub fn certify(
+    g: &VerifiedGridIR,
+    voltage: &[Point],
+    outage: usize,
+    profile: Profile,
+    options: Options,
+) -> Result<KirchhoffSafetyCertificate, Failure> {
+    let mut c = KirchhoffSafetyCertificate::default();
+    let b = &g.buses;
+    let l = &g.lines;
+    let mut v = Vec::with_capacity(g.n());
+    let mut checks = Vec::with_capacity(g.n());
+    let mut totals = Vec::with_capacity(g.n());
+    for i in 0..g.n() {
+        if !voltage[i].valid() {
+            return Err(Failure {
+                code: "INVALID_VOLTAGE",
+                bus: b.id[i],
+            });
+        }
+        let point = voltage[i].rectangular();
+        v.push(point);
+        totals.push(power(point, b.shunt[i].mul(point)));
+    }
+    for k in 0..g.m() {
+        if k == outage {
+            continue;
+        }
+        let i = l.from[k];
+        let j = l.to[k];
+        let (sf, st) = l.circuits[k].flow(v[i], v[j]).ok_or(Failure {
+            code: "NONFINITE_BRANCH",
+            bus: b.id[i],
+        })?;
+        totals[i] = totals[i].add(sf);
+        totals[j] = totals[j].add(st);
+        if !c.inspect_line(l.id[k], l.rate[k], sf, st, g.base) {
+            return Err(Failure {
+                code: "NONFINITE_BRANCH",
+                bus: b.id[i],
+            });
+        }
+    }
+    for i in 0..g.n() {
+        if !c.inspect_bus(g, i, voltage[i], totals[i], profile, options, &mut checks) {
+            return Err(Failure {
+                code: "NONFINITE_BALANCE",
+                bus: b.id[i],
+            });
+        }
+    }
+    let norm = c.p.max(c.q);
+    if !(norm * g.base).is_finite() {
+        return Err(Failure {
+            code: "NONFINITE_MVA",
+            bus: c.worst_bus(),
+        });
+    }
+    let active = if outage < g.m() {
+        g.m() - 1
+    } else {
+        g.m()
+    };
+    let status = crate::verified::adjudicate(
+        g.n(),
+        active,
+        options.tol,
+        &checks,
+        &c.bounds,
+        &c.lines,
+    );
+    c.converged = status > 0 && crate::balanced(c.p, c.q, c.fixed, options.tol);
+    c.safe =
+        status == 2 && crate::safe(c.converged, c.active, c.rated, c.violations.len());
+    c.lines = Vec::new();
+    c.bounds = Vec::new();
+    Ok(c)
+}

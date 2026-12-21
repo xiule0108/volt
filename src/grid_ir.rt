@@ -1,0 +1,351 @@
+//! Typed structure of arrays. An internal bus number is a position in the
+//! input table. The sorted reverse map is independent of the largest bus ID.
+#![dialect(Rust)]
+
+use crate::kirchhoff_spec::{C, Circuit, PQ, PV, RAD, REF, Stamp, bus_shunt, complex};
+
+pub type Check<T> = Result<T, &'static str>;
+
+/// A packed table of numeric values with offsets for variable length cost rows.
+#[derive(Default)]
+pub struct Table {
+    pub data: Vec<f64>,
+    pub ends: Vec<usize>,
+}
+
+impl Table {
+    pub fn finish_row(&mut self) {
+        if self.data.len() > self.ends.last().copied().unwrap_or(0) {
+            self.ends.push(self.data.len());
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn row(&self, i: usize, minimum: usize) -> Check<&[f64]> {
+        let start = if i == 0 {
+            0
+        } else {
+            self.ends[i - 1]
+        };
+        let row = &self.data[start..self.ends[i]];
+        if row.len() < minimum {
+            Err("SHORT_ROW")
+        } else {
+            Ok(row)
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Tables {
+    pub base: f64,
+    pub bus: Table,
+    pub generators: Table,
+    pub branch: Table,
+    pub cost: Table,
+}
+
+#[derive(Default)]
+pub struct Buses {
+    pub id: Vec<usize>,
+    pub kind: Vec<u8>,
+    pub kv: Vec<f64>,
+    pub demand: Vec<C>,
+    pub shunt: Vec<C>,
+    pub vmin: Vec<f64>,
+    pub vmax: Vec<f64>,
+    pub vm: Vec<f64>,
+    pub va: Vec<f64>,
+    pub set: Vec<f64>,
+    pub generation: Vec<C>,
+    pub qmin: Vec<f64>,
+    pub qmax: Vec<f64>,
+    pub sources: Vec<usize>,
+    pub lookup: Vec<(usize, usize)>,
+}
+
+#[derive(Default)]
+pub struct Ports {
+    pub bus: Vec<usize>,
+    pub mw: Vec<f64>,
+    pub mvar: Vec<f64>,
+    pub pmin: Vec<f64>,
+    pub pmax: Vec<f64>,
+    pub qmin: Vec<f64>,
+    pub qmax: Vec<f64>,
+    pub online: Vec<bool>,
+    // Retain all original rows, including optional reactive cost functions.
+    pub costs: Table,
+}
+
+#[derive(Default)]
+pub struct Lines {
+    pub id: Vec<usize>,
+    pub from: Vec<usize>,
+    pub to: Vec<usize>,
+    pub stamp: Vec<Stamp>,
+    pub circuits: Vec<Circuit>,
+    pub rate: Vec<f64>,
+    pub incident: Vec<Vec<usize>>,
+}
+
+#[derive(Default)]
+pub struct VerifiedGridIR {
+    pub base: f64,
+    pub slack: usize,
+    pub buses: Buses,
+    pub ports: Ports,
+    pub lines: Lines,
+}
+
+pub fn external_id(value: f64) -> Check<usize> {
+    if value >= 1.0 && value <= 9007199254740991.0 && (value as usize) as f64 == value {
+        Ok(value as usize)
+    } else {
+        Err("BUS_ID")
+    }
+}
+
+impl Buses {
+    pub fn find(&self, id: usize) -> Check<usize> {
+        let index = self
+            .lookup
+            .binary_search_by_key(&id, |p| p.0)
+            .map_err(|_| "UNKNOWN_BUS")?;
+        let i = self.lookup[index].1;
+        if i >= self.id.len() {
+            Err("BUS_INDEX")
+        } else {
+            Ok(i)
+        }
+    }
+
+    fn add(&mut self, row: &[f64], base: f64) -> Check<()> {
+        let id = external_id(row[0])?;
+        let kind = row[1] as u8;
+        if kind < PQ || kind > REF || row[1] != kind as f64 {
+            return Err("BUS_TYPE");
+        }
+        if row[7] <= 0.0 || row[9] < 0.0 || row[12] < 0.0 || row[11] < row[12] {
+            return Err("BUS_VOLTAGE");
+        }
+        let demand = complex(row[2] / base, row[3] / base);
+        let shunt = bus_shunt(row[4], row[5], base);
+        if !demand.finite() || !shunt.finite() {
+            return Err("BUS_SCALE");
+        }
+        self.lookup.push((id, self.id.len()));
+        self.id.push(id);
+        self.kind.push(kind);
+        self.demand.push(demand);
+        self.shunt.push(shunt);
+        self.vm.push(row[7]);
+        self.va.push(row[8] * RAD);
+        self.kv.push(row[9]);
+        self.vmax.push(row[11]);
+        self.vmin.push(row[12]);
+        self.set.push(row[7]);
+        self.generation.push(C::default());
+        self.qmin.push(0.0);
+        self.qmax.push(0.0);
+        self.sources.push(0);
+        Ok(())
+    }
+}
+
+impl VerifiedGridIR {
+    pub fn n(&self) -> usize {
+        self.buses.id.len()
+    }
+
+    pub fn m(&self) -> usize {
+        self.lines.id.len()
+    }
+
+    fn add_port(&mut self, row: &[f64]) -> Check<()> {
+        let b = &mut self.buses;
+        let i = b.find(external_id(row[0])?)?;
+        let on = row[7] > 0.0;
+        let ports = &mut self.ports;
+        ports.bus.push(i);
+        ports.mw.push(row[1]);
+        ports.mvar.push(row[2]);
+        ports.qmax.push(row[3]);
+        ports.qmin.push(row[4]);
+        ports.pmax.push(row[8]);
+        ports.pmin.push(row[9]);
+        ports.online.push(on);
+        if on {
+            if row[3] < row[4] || row[8] < row[9] || row[5] <= 0.0 {
+                return Err("GEN_BOUNDS");
+            }
+            if b.sources[i] != 0 && b.kind[i] != PQ && row[5] != b.set[i] {
+                return Err("CONFLICTING_VG");
+            }
+            let s = complex(row[1] / self.base, row[2] / self.base);
+            b.generation[i] = b.generation[i].add(s);
+            b.qmax[i] += row[3] / self.base;
+            b.qmin[i] += row[4] / self.base;
+            if !b.generation[i].finite() || b.qmax[i].is_nan() || b.qmin[i].is_nan() {
+                return Err("GEN_SCALE");
+            }
+            b.set[i] = row[5];
+            b.sources[i] += 1;
+        }
+        Ok(())
+    }
+
+    fn add_line(&mut self, id: usize, row: &[f64]) -> Check<()> {
+        if row[10] == 0.0 {
+            return Ok(());
+        }
+        if row[10] != 1.0 || row[5] < 0.0 {
+            return Err("LINE_STATUS_OR_RATE");
+        }
+        let f = self.buses.find(external_id(row[0])?)?;
+        let t = self.buses.find(external_id(row[1])?)?;
+        if f == t {
+            return Err("SELF_LOOP");
+        }
+        let model = Circuit {
+            r: row[2],
+            x: row[3],
+            conductance: 0.0,
+            charging: row[4],
+            ratio: row[8],
+            degrees: row[9],
+        };
+        let stamp = model.stamp().ok_or("INVALID_IMPEDANCE_OR_TAP")?;
+        let k = self.m();
+        let l = &mut self.lines;
+        l.incident[f].push(k);
+        l.incident[t].push(k);
+        l.id.push(id);
+        l.from.push(f);
+        l.to.push(t);
+        l.stamp.push(stamp);
+        l.circuits.push(model);
+        l.rate.push(row[5]);
+        Ok(())
+    }
+}
+
+pub fn compile(tables: Tables) -> Check<VerifiedGridIR> {
+    let mut g = VerifiedGridIR::default();
+    if tables.base <= 0.0 || !tables.base.is_finite() {
+        return Err("BASE_MVA");
+    }
+    g.base = tables.base;
+    let mut slack = None;
+    for i in 0..tables.bus.len() {
+        g.buses.add(tables.bus.row(i, 13)?, g.base)?;
+        if g.buses.kind[i] == REF {
+            if slack.is_some() {
+                return Err("MULTIPLE_SLACK");
+            }
+            slack = Some(i);
+        }
+        g.lines.incident.push(Vec::new());
+    }
+    g.slack = slack.ok_or("MISSING_SLACK")?;
+    g.buses.lookup.sort_unstable();
+    for i in 1..g.n() {
+        if g.buses.lookup[i].0 == g.buses.lookup[i - 1].0 {
+            return Err("DUPLICATE_BUS");
+        }
+    }
+    for k in 0..tables.generators.len() {
+        g.add_port(tables.generators.row(k, 10)?)?;
+    }
+    g.ports.costs = tables.cost;
+    if g.buses.sources[g.slack] == 0 {
+        return Err("SLACK_OFFLINE");
+    }
+    for i in 0..g.n() {
+        if g.buses.kind[i] == PV && g.buses.sources[i] == 0 {
+            g.buses.kind[i] = PQ;
+        }
+    }
+    for k in 0..tables.branch.len() {
+        g.add_line(k + 1, tables.branch.row(k, 13)?)?;
+    }
+    if !crate::verified::topology(
+        &g.buses.kind,
+        g.slack,
+        g.n(),
+        g.m(),
+        &g.lines.from,
+        &g.lines.to,
+        &g.ports.bus,
+    ) {
+        return Err("TOPOLOGY");
+    }
+    Ok(g)
+}
+
+/// Complex compressed columns. Each column retains a structural diagonal.
+/// Accumulate from and to stamps separately, in original branch row order.
+pub struct Admittance {
+    pub ptr: Vec<usize>,
+    pub row: Vec<usize>,
+    pub value: Vec<C>,
+}
+
+pub fn assemble(g: &VerifiedGridIR, outage: usize) -> Check<Admittance> {
+    let mut a = Admittance {
+        ptr: vec![0],
+        row: Vec::new(),
+        value: Vec::new(),
+    };
+    let l = &g.lines;
+    let mut left = vec![C::default(); g.n()];
+    let mut right = vec![C::default(); g.n()];
+    let mut rows = Vec::new();
+    for j in 0..g.n() {
+        rows.clear();
+        rows.push(j);
+        for &k in &l.incident[j] {
+            let f = l.from[k];
+            let t = l.to[k];
+            let y = l.stamp[k];
+            let i = if j == f {
+                t
+            } else {
+                f
+            };
+            rows.push(i);
+            if k != outage {
+                if j == f {
+                    left[j] = left[j].add(y.ff);
+                    right[i] = right[i].add(y.tf);
+                } else {
+                    right[j] = right[j].add(y.tt);
+                    left[i] = left[i].add(y.ft);
+                }
+            }
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        for &i in &rows {
+            let mut y = left[i].add(right[i]);
+            if i == j {
+                y = y.add(g.buses.shunt[j]);
+            }
+            if !y.finite() {
+                return Err("Y_OVERFLOW");
+            }
+            a.row.push(i);
+            a.value.push(y);
+            left[i] = C::default();
+            right[i] = C::default();
+        }
+        a.ptr.push(a.row.len());
+    }
+    if !crate::valid_csc(g.n(), g.n(), a.value.len(), &a.ptr, &a.row) {
+        return Err("INVALID_Y_CSC");
+    }
+    Ok(a)
+}

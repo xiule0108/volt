@@ -1,0 +1,98 @@
+//! Maximum initial symmetrical 3-phase current. Sparse left-looking LU with
+//! row pivoting, then one right-hand side and one independent Yx check at a time.
+#![dialect(Rust)]
+use crate::grid_ir::{Check,VerifiedGridIR,assemble};
+use crate::kirchhoff_spec::{C,complex};
+use crate::ledger::SQRT3;
+
+pub fn currents(g: &VerifiedGridIR) -> Check<(Vec<f64>,f64)> {
+    let n=g.n();
+    let y=assemble(g,g.m())?;
+    // Keep original row identities throughout. A column of U stores
+    // (original pivot row, coefficient), and L omits the unit diagonal.
+    let mut adj=vec![Vec::new();n];
+    for j in 0..n {
+        for h in y.ptr[j]..y.ptr[j+1] {
+            if j!=y.row[h] { adj[j].push(y.row[h]); }
+        }
+    }
+    let (_,pos)=crate::sparse_csc::eliminate(adj)?;
+    let mut order=vec![0usize;n];
+    for i in 0..n { order[pos[i]]=i; }
+    let mut lower:Vec<Vec<(usize,C)>>=Vec::new();
+    let mut upper:Vec<Vec<(usize,C)>>=Vec::new();
+    let mut piv:Vec<usize>=Vec::new();
+    let mut inv=Vec::new();
+    let mut used=vec![false;n];
+    let mut w=vec![C::default();n];
+    for k in 0..n {
+        let col=order[k];
+        w.fill(C::default());
+        for h in y.ptr[col]..y.ptr[col+1] { w[y.row[h]]=y.value[h]; }
+        let mut u=Vec::new();
+        for h in 0..k {
+            let r=piv[h];
+            let a=w[r];
+            if a.re==0.0 && a.im==0.0 { continue; }
+            u.push((r,a));
+            for &(i,m) in &lower[h] { w[i]=w[i].sub(m.mul(a)); }
+        }
+        let mut best=0.0;
+        let mut p=n;
+        for i in 0..n {
+            if used[i] || (w[i].re==0.0 && w[i].im==0.0) { continue; }
+            let mag=w[i].norm();
+            if !mag.is_finite() { return Err("FAULT_NONFINITE"); }
+            if mag>best { p=i; best=mag; }
+        }
+        // Threshold partial pivoting favours the diagonal, avoiding
+        // catastrophic fill when many leaf impedances tie numerically.
+        if best>0.0 && !used[col] && w[col].norm()>=0.25*best { p=col; }
+        if p==n { return Err("FAULT_SINGULAR"); }
+        let d=complex(1.0,0.0).quotient(w[p]).ok_or("FAULT_SINGULAR")?;
+        used[p]=true;
+        piv.push(p);
+        inv.push(d);
+        let mut l=Vec::new();
+        for i in 0..n {
+            if !used[i] && (w[i].re!=0.0 || w[i].im!=0.0) { l.push((i,w[i].mul(d))); }
+        }
+        lower.push(l);
+        upper.push(u);
+    }
+    let mut ik=Vec::new();
+    let mut error=0.0f64;
+    let mut x=vec![C::default();n];
+    for j in 0..n {
+        w.fill(C::default());
+        w[j].re=1.0;
+        for k in 0..n {
+            let a=w[piv[k]];
+            if a.re!=0.0 || a.im!=0.0 {
+                for &(i,m) in &lower[k] { w[i]=w[i].sub(m.mul(a)); }
+            }
+        }
+        for h in 0..n {
+            let k=n-1-h;
+            let a=w[piv[k]].mul(inv[k]);
+            x[order[k]]=a;
+            for &(i,m) in &upper[k] { w[i]=w[i].sub(m.mul(a)); }
+        }
+        w.fill(C::default());
+        w[j].re=-1.0;
+        for col in 0..n {
+            for k in y.ptr[col]..y.ptr[col+1] {
+                let i=y.row[k];
+                w[i]=w[i].add(y.value[k].mul(x[col]));
+            }
+        }
+        for e in &w {
+            if !crate::balanced(e.re,e.im,0.0,1e-8) { return Err("FAULT_MATRIX_RESIDUAL"); }
+            error=error.max(e.re.abs()).max(e.im.abs());
+        }
+        let value=crate::verified::quotient(1.1*g.base,SQRT3*g.buses.kv[j]*x[j].norm()).ok_or("FAULT_CURRENT")?;
+        if value<=0.0 { return Err("FAULT_CURRENT"); }
+        ik.push(value);
+    }
+    Ok((ik,error))
+}

@@ -1,0 +1,115 @@
+{
+  "log_sha256": "b07ae27ad8ef2eef796d159138b2047d3e3d0269c5c8ba78a4847526ca16764c",
+  "actions": [
+    {
+      "mnemonic": "RattlePublish",
+      "targetLabel": "//:volt",
+      "cacheHit": false,
+      "exitCode": 0,
+      "runner": "processwrapper-sandbox",
+      "metrics": {
+        "startTime": "2026-12-21T04:52:12.316Z",
+        "executionWallTime": "0.285s",
+        "measuredMemoryPeakBytes": "4866048"
+      },
+      "outputs": [
+        {
+          "path": "bazel-out/k8-fastbuild/bin/volt",
+          "digest": {
+            "hash": "5139c3974f19ea1c2d24200495f22e1b98e9a73b5ad655d6987aeac682ef899f",
+            "sizeBytes": "775184",
+            "hashFunctionName": "SHA-256"
+          }
+        }
+      ]
+    },
+    {
+      "mnemonic": "RattleTheorem",
+      "targetLabel": "//:volt_proved.tests",
+      "cacheHit": false,
+      "exitCode": 0,
+      "runner": "processwrapper-sandbox",
+      "metrics": {
+        "startTime": "2026-12-21T04:52:08.391Z",
+        "executionWallTime": "1.190s",
+        "measuredMemoryPeakBytes": "451305472"
+      },
+      "outputs": [
+        {
+          "path": "bazel-out/k8-fastbuild/bin/volt_proved.tests.theorem",
+          "digest": {
+            "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "sizeBytes": "0",
+            "hashFunctionName": "SHA-256"
+          }
+        }
+      ]
+    },
+    {
+      "mnemonic": "RattleTheorem",
+      "targetLabel": "//:volt_proved",
+      "cacheHit": false,
+      "exitCode": 0,
+      "runner": "processwrapper-sandbox",
+      "metrics": {
+        "startTime": "2026-12-21T04:52:08.745Z",
+        "executionWallTime": "17.152s",
+        "measuredMemoryPeakBytes": "2518339584"
+      },
+      "outputs": [
+        {
+          "path": "bazel-out/k8-fastbuild/bin/volt_proved.theorem",
+          "digest": {
+            "hash": "4f32fa8b9f24664714cfdce54e853fbfc22b8378aafbfd2d1bc835e2e50b9512",
+            "sizeBytes": "23142099",
+            "hashFunctionName": "SHA-256"
+          }
+        }
+      ]
+    },
+    {
+      "mnemonic": "RattleVerdict",
+      "targetLabel": "//:volt_proved",
+      "cacheHit": false,
+      "exitCode": 0,
+      "runner": "processwrapper-sandbox",
+      "metrics": {
+        "startTime": "2026-12-21T04:52:26.678Z",
+        "executionWallTime": "7.265s",
+        "measuredMemoryPeakBytes": "2049556480"
+      },
+      "outputs": [
+        {
+          "path": "bazel-out/k8-fastbuild/bin/volt_proved.verdict",
+          "digest": {
+            "hash": "c25abf04439e04a6e71af216f9bfee3a79c7e65847f2530c85080afe8f6db9ed",
+            "sizeBytes": "745968",
+            "hashFunctionName": "SHA-256"
+          }
+        }
+      ]
+    },
+    {
+      "mnemonic": "RattlePublish",
+      "targetLabel": "//:volt_proved",
+      "cacheHit": false,
+      "exitCode": 0,
+      "runner": "processwrapper-sandbox",
+      "metrics": {
+        "startTime": "2026-12-21T04:52:34.088Z",
+        "executionWallTime": "0.089s",
+        "measuredMemoryPeakBytes": "4866048"
+      },
+      "outputs": [
+        {
+          "path": "bazel-out/k8-fastbuild/bin/volt_proved",
+          "digest": {
+            "hash": "c25abf04439e04a6e71af216f9bfee3a79c7e65847f2530c85080afe8f6db9ed",
+            "sizeBytes": "745968",
+            "hashFunctionName": "SHA-256"
+          }
+        }
+      ]
+    }
+  ]
+}

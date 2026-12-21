@@ -1,0 +1,437 @@
+//! Single-period, continuously dispatchable generators. Power variables in
+//! p.u.; price = dual of demand + injection - generation, undoing cost scale.
+#![dialect(Rust)]
+use crate::grid_ir::{Check,Tables,VerifiedGridIR};
+use crate::kirchhoff_spec::{C,complex,phasor,RAD,Point};
+use crate::interior::{Row,State,Model};
+use crate::ledger::Meta;
+
+pub struct Solution {
+    pub allocation: Option<(bool,usize,f64,f64)>,
+    pub state: State, pub iterations: usize, pub cost: f64, pub scale: f64,
+    pub power: Vec<(usize,f64,f64)>, pub voltage: Vec<Point>,
+    pub flows: Vec<(f64,f64,f64,f64)>, pub independent: f64,
+}
+
+pub fn angles(t:&Tables) -> Check<Vec<(f64,f64)>> {
+    let mut limits=Vec::new();
+    for i in 0..t.branch.len() {
+        let a=t.branch.row(i,13)?;
+        if a[10]==0.0 { continue; }
+        if a[11]==0.0 && a[12]==0.0 { limits.push((-360.0,360.0)); }
+        else if a[11]>a[12] { return Err("BRANCH_ANGLE_RANGE"); }
+        else { limits.push((a[11],a[12])); }
+    }
+    Ok(limits)
+}
+
+struct Offer {
+    id: usize, bus: usize, a: f64, b: f64, c: f64,
+}
+
+fn offers(g:&VerifiedGridIR) -> Check<Vec<Offer>> {
+    let p=&g.ports;
+    if p.costs.len()!=p.bus.len() { return Err("ACTIVE_COST_ROWS_REQUIRED"); }
+    let mut result=Vec::new();
+    for k in 0..p.bus.len() {
+        if !p.online[k] { continue; }
+        let c=p.costs.row(k,5)?;
+        if c[0]!=2.0 || c[3]!=(c.len()-4) as f64 { return Err("POLYNOMIAL_COST_REQUIRED"); }
+        let (a,b,d)=match c.len() {
+            7 => (c[4],c[5],c[6]),
+            6 => (0.0,c[4],c[5]),
+            5 => (0.0,0.0,c[4]),
+            _ => return Err("COST_ORDER"),
+        };
+        if a<0.0 { return Err("NONCONVEX_GENERATOR_COST"); }
+        result.push(Offer{id:k,bus:p.bus[k],a,b,c:d});
+    }
+    Ok(result)
+}
+
+struct Problem<'a> {
+    g: &'a VerifiedGridIR, ac: bool, unit: Vec<Offer>, scale: f64,
+    angles: &'a [(f64,f64)], meta: Option<&'a Meta>,
+}
+
+fn dot(a:C,b:C) -> f64 { a.re*b.re+a.im*b.im }
+
+// The four local variables are theta_i, theta_j, Vm_i, Vm_j. Assemble
+// the exact first and second derivatives of V_i conj(Yii V_i + Yij V_j).
+fn terminal(m:&mut Model,x:&[f64], y:&[f64], z:&[f64],n:usize,
+            i:usize,j:usize, yii:C, yij:C, cap:f64, current:bool, iron:f64) {
+    let a=x[n+i]; let b=x[n+j];
+    let self_y=yii.conj();
+    let u=phasor(1.0,x[i]-x[j]).mul(yij.conj());
+    let w=complex(-u.im,u.re);
+    let pair=u.scale(a*b);
+    let s=pair.add(self_y.scale(a*a));
+    let idx=[i,j,n+i,n+j];
+    let mut d=[w.scale(a*b),w.scale(-a*b),u.scale(b).add(self_y.scale(2.0*a)),u.scale(a)];
+    let zero=C::default();
+    let d2=[
+        [pair.scale(-1.0),pair,w.scale(b),w.scale(a)],
+        [pair,pair.scale(-1.0),w.scale(-b),w.scale(-a)],
+        [w.scale(b),w.scale(-b),self_y.scale(2.0),u],
+        [w.scale(a),w.scale(-a),u,zero],
+    ];
+    m.eq[i].value+=s.re; m.eq[n+i].value+=s.im;
+    for r in 0..4 {
+        m.eq[i].term(idx[r],d[r].re);
+        m.eq[n+i].term(idx[r],d[r].im);
+    }
+    // The real no-load loss is already in bus shunts. Add it back only
+    // for the terminal MVA constraint, without charging the balance twice.
+    let apparent=s.add(complex(iron*a*a,0.0));
+    let price=complex(y[i],y[n+i]);
+    let mult=if cap>0.0 { z.get(m.le.len()).copied().unwrap_or(0.0) } else {0.0};
+    let mut row=Row::default();
+    let k=if current {cap*cap} else {0.0};
+    row.value=dot(apparent,apparent)-if current {k*a*a} else {cap*cap};
+    d[2].re+=2.0*a*iron;
+    for r in 0..4 {
+        if cap>0.0 { row.term(idx[r],2.0*(dot(apparent,d[r])-if r==2 {k*a} else {0.0})); }
+        for c in 0..4 {
+            let delta=if r==2 && c==2 {k-2.0*iron*apparent.re} else {0.0};
+            let h=dot(price,d2[r][c])+2.0*mult*(dot(d[r],d[c])+dot(apparent,d2[r][c])-delta);
+            m.hess.push((idx[r],idx[c],h));
+        }
+    }
+    if cap>0.0 { m.le.push(row); }
+}
+
+fn span(m:&mut Model,i:usize,j:usize,rate:f64,value:f64,lo:f64,hi:f64) {
+    if lo==hi { m.eq.push(Row{value:value-hi,grad:vec![(i,rate),(j,-rate)]}); }
+    else {
+        if hi.is_finite() { m.le.push(Row{value:value-hi,grad:vec![(i,rate),(j,-rate)]}); }
+        if lo.is_finite() { m.le.push(Row{value:lo-value,grad:vec![(i,-rate),(j,rate)]}); }
+    }
+}
+
+impl<'a> Problem<'a> {
+    fn model(&self,x:&[f64],y:&[f64],z:&[f64]) -> Check<Model> {
+        let g=self.g; let n=g.n(); let ac=self.ac;
+        let np=if ac {2*n} else {n};
+        let mut m=Model::new(x.len(),np);
+        let b=&g.buses; let p=&g.ports;
+        m.bounds(g.slack,x[g.slack],b.va[g.slack],b.va[g.slack]);
+        for i in 0..n {
+            m.eq[i].value=b.demand[i].re;
+            if ac {
+                let j=i+n; let v=x[j];
+                m.bounds(j,v,b.vmin[i],b.vmax[i]);
+                let gs=b.shunt[i].re; let bs=b.shunt[i].im;
+                m.eq[i].value+=gs*v*v;
+                m.eq[j].value=b.demand[i].im-bs*v*v;
+                m.eq[i].term(j,2.0*gs*v);
+                m.eq[j].term(j,-2.0*bs*v);
+                m.hess.push((j,j,2.0*(gs*y[i]-bs*y[j])));
+            } else { m.eq[i].value+=b.shunt[i].re; }
+        }
+        for (l,unit) in self.unit.iter().enumerate() {
+            let h=unit.id;
+            let k=np+l;
+            m.bounds(k,x[k],p.pmin[h]/g.base,p.pmax[h]/g.base);
+            m.eq[unit.bus].value-=x[k];
+            m.eq[unit.bus].term(k,-1.0);
+            m.grad[k]=(unit.b+2.0*unit.a*g.base*x[k])/self.scale;
+            m.hess.push((k,k,2.0*unit.a*g.base/self.scale));
+            if ac {
+                let q=k+self.unit.len();
+                m.bounds(q,x[q],p.qmin[h]/g.base,p.qmax[h]/g.base);
+                m.eq[n+unit.bus].value-=x[q];
+                m.eq[n+unit.bus].term(q,-1.0);
+            }
+        }
+        for k in 0..g.m() {
+            let (i,j)=crate::verified::terminals(g,k).ok_or("DEVICE_ENDPOINTS")?;
+            let cap=g.lines.rate[k]/g.base;
+            let (lo,hi)=self.angles[k];
+            span(&mut m,i,j,1.0,x[i]-x[j],
+                if lo<=-360.0 {f64::NEG_INFINITY} else {lo*RAD},
+                if hi>=360.0 {f64::INFINITY} else {hi*RAD});
+            if ac {
+                let t=g.lines.stamp[k];
+                let winding=if let Some(meta)=self.meta {meta.devices[k].winding} else {0};
+                let current=if let Some(meta)=self.meta {meta.devices[k].kind==1} else {false};
+                let iron=if let Some(meta)=self.meta {meta.devices[k].iron} else {0.0};
+                let a=g.lines.circuits[k].ratio;
+                let tap=if a==0.0 {1.0} else {a};
+                terminal(&mut m,x,y,z,n,i,j,t.ff,t.ft,if winding>1 {0.0} else {cap},current,iron/(tap*tap));
+                terminal(&mut m,x,y,z,n,j,i,t.tt,t.tf,if winding==1 {0.0} else {cap},current,iron);
+            } else {
+                let a=g.lines.circuits[k];
+                let tap=if a.ratio==0.0 {1.0} else {a.ratio};
+                let rate=crate::verified::quotient(1.0,a.x*tap).ok_or("DC_REACTANCE")?;
+                let flow=rate*(x[i]-x[j]-a.degrees*RAD);
+                m.eq[i].value+=flow; m.eq[j].value-=flow;
+                m.eq[i].term(i,rate); m.eq[i].term(j,-rate);
+                m.eq[j].term(i,-rate); m.eq[j].term(j,rate);
+                if cap>0.0 { span(&mut m,i,j,rate,flow,-cap,cap); }
+            }
+        }
+        Ok(m)
+    }
+
+    fn answer(&self,state:State,iterations:usize) -> Check<Solution> {
+        let g=self.g; let n=g.n();
+        let np=if self.ac {2*n} else {n};
+        let mut cost=0.0;
+        let mut power=Vec::new();
+        let mut voltage=Vec::new();
+        let mut flows=Vec::new();
+        let mut net=Vec::new();
+        for i in 0..n {
+            let vm=if self.ac {state.x[i+n]} else {1.0};
+            let v=Point{vm,va:state.x[i]};
+            if !v.valid() || !(state.y[i]*self.scale).is_finite() { return Err("OPF_NONFINITE_BUS"); }
+            voltage.push(v);
+            net.push(g.buses.demand[i].add(g.buses.shunt[i].conj().scale(vm*vm)));
+        }
+        for (l,u) in self.unit.iter().enumerate() {
+            let p=state.x[np+l];
+            let q=if self.ac {state.x[np+self.unit.len()+l]} else {0.0};
+            net[u.bus]=net[u.bus].sub(complex(p,q));
+            let mw=p*g.base;
+            cost+=(u.a*mw+u.b)*mw+u.c;
+            if !cost.is_finite() || !(q*g.base).is_finite() { return Err("OPF_COST_RANGE"); }
+            power.push((u.id,mw,q*g.base));
+        }
+        for k in 0..g.m() {
+            let (i,j)=crate::verified::terminals(g,k).ok_or("DEVICE_ENDPOINTS")?; let a=g.lines.circuits[k];
+            let (f,t)=if self.ac {
+                a.flow(voltage[i].rectangular(),voltage[j].rectangular()).ok_or("OPF_BRANCH")?
+            } else {
+                let tap=if a.ratio==0.0 {1.0} else {a.ratio};
+                let value=(voltage[i].va-voltage[j].va-a.degrees*RAD)/(a.x*tap);
+                (complex(value,0.0),complex(-value,0.0))
+            };
+            net[i]=net[i].add(f); net[j]=net[j].add(t);
+            let mut sf=f.scale(g.base); let mut st=t.scale(g.base);
+            if self.ac {
+                if let Some(meta)=self.meta {
+                    let loss=meta.devices[k].iron*g.base;
+                    sf.re+=loss*voltage[i].vm*voltage[i].vm/(a.ratio*a.ratio);
+                    st.re+=loss*voltage[j].vm*voltage[j].vm;
+                }
+            }
+            if !sf.finite() || !st.finite() { return Err("OPF_BRANCH_RANGE"); }
+            flows.push((sf.re,sf.im,st.re,st.im));
+        }
+        let mut independent=0.0f64;
+        for v in net {
+            let q=if self.ac {v.im} else {0.0};
+            if !crate::balanced(v.re,q,0.0,1e-8) { return Err("OPF_BALANCE_CHECK"); }
+            independent=independent.max(v.re.abs()).max(q.abs());
+        }
+        Ok(Solution{allocation:None,state,iterations,cost,scale:self.scale,power,voltage,flows,independent})
+    }
+}
+
+fn attempt(g:&VerifiedGridIR,ac:bool,limits:&[(f64,f64)],meta:Option<&Meta>,center:bool) -> Check<Solution> {
+    let unit=offers(g)?;
+    let mut scale=1.0f64;
+    for u in &unit { scale=scale.max(u.b.abs()).max(u.a*2.0*g.base); }
+    if !scale.is_finite() { return Err("OPF_COST_RANGE"); }
+    if center { scale=10000.0/g.base; }
+    let problem=Problem{g,ac,angles:limits,unit,scale,meta};
+    let mut x=if center {vec![g.buses.va[g.slack];g.n()]} else {g.buses.va.clone()};
+    if ac {
+        for i in 0..g.n() {
+            let b=&g.buses;
+            if b.vmin[i]<=0.0 { return Err("OPF_VOLTAGE_BOUND"); }
+            x.push(if center {0.5*(b.vmin[i]+b.vmax[i])} else {b.vm[i].max(b.vmin[i]).min(b.vmax[i])});
+        }
+    }
+    let p=&g.ports;
+    let mut capacity=0.0; let mut load=0.0;
+    for i in 0..g.n() { load+=g.buses.demand[i].re; }
+    for u in &problem.unit {
+        let k=u.id;
+        x.push((if center {0.5*(p.pmin[k]+p.pmax[k])} else {p.mw[k].max(p.pmin[k]).min(p.pmax[k])})/g.base);
+        capacity+=p.pmax[k]/g.base;
+    }
+    if !ac {
+        for v in &g.buses.shunt { load+=v.re; }
+        if load>capacity+1e-9 { return Err("INSUFFICIENT_CAPACITY"); }
+        if problem.uniform() {
+            if let Ok(v)=problem.project(load) { return Ok(v); }
+            return problem.quadratic(x);
+        }
+    } else {
+        for u in &problem.unit {
+            let k=u.id;
+            let q=if p.qmin[k].is_finite() && p.qmax[k].is_finite() {0.5*(p.qmin[k]+p.qmax[k])} else {0.0};
+            let q0=if center {q} else {p.mvar[k]};
+            x.push(q0.max(p.qmin[k]).min(p.qmax[k])/g.base);
+        }
+    }
+    interior(&problem,x,center)
+}
+
+fn interior(problem:&Problem,x:Vec<f64>,center:bool) -> Check<Solution> {
+    let first=problem.model(&x,&vec![0.0;problem.g.n()*2],&[])?;
+    // A heavily overloaded starting point gives very large barrier gradients.
+    if problem.ac && !center && first.le.iter().any(|r| r.value>1.0) { return Err("OPF_RECENTER"); }
+    let mut state=State::start(x,&first,center);
+    let mut cache=None;
+    for iteration in 0..100 {
+        let m=problem.model(&state.x,&state.y,&state.z)?;
+        if state.advance(m,center,iteration,&mut cache)? { return problem.answer(state,iteration); }
+    }
+    Err("OPF_NO_CONVERGENCE")
+}
+
+pub fn run(g:&VerifiedGridIR,ac:bool,limits:&[(f64,f64)],meta:Option<&Meta>) -> Check<Solution> {
+    let initial=attempt(g,ac,limits,meta,false);
+    if ac && matches!(initial,Err("OPF_RECENTER") | Err("OPF_NO_CONVERGENCE") | Err("OPF_STALLED") | Err("OPF_SINGULAR")) {
+        return attempt(g,ac,limits,meta,true);
+    }
+    initial
+}
+
+// A feasible lossless DC assignment with equal linear marginal bids
+// attains c*sum(demand + fixed shunts) + sum(intercepts). The equality
+// multipliers are c/scale. Every inequality multiplier may be zero.
+// Use the unique least-squares projection of the original online PG on
+// the feasible set. Neither offer costs nor prices use the tie objective.
+impl<'a> Problem<'a> {
+    fn uniform(&self) -> bool {
+        if self.ac || self.unit.is_empty() { return false; }
+        let bid=self.unit[0].b;
+        self.unit.iter().all(|u| crate::inside(0.0,u.a,0.0) && crate::inside(bid,u.b,bid))
+    }
+
+    // Full fallback uses the identical objective up to a positive multiplier
+    // and an additive constant, including all phase-angle inequalities.
+    fn quadratic(&self,x:Vec<f64>) -> Check<Solution> {
+        let g=self.g;
+        let mut unit=Vec::new();
+        let mut scale=1.0f64;
+        for u in &self.unit {
+            let b=-g.ports.mw[u.id]/g.base;
+            scale=scale.max(b.abs());
+            unit.push(Offer{id:u.id,bus:u.bus,a:0.5/g.base,b,c:0.0});
+        }
+        let q=Problem{g,ac:false,angles:self.angles,unit,scale,meta:self.meta};
+        let r=interior(&q,x,false)?;
+        let e=r.state.primal.max(r.state.dual).max(r.state.comp);
+        self.check_uniform(r.state.x,false,r.iterations,e)
+    }
+
+    fn project(&self,load:f64) -> Check<Solution> {
+        use crate::projection::Cut;
+        let g=self.g;
+        let n=g.n();
+        let mut anchor=Vec::new();
+        let mut bounds=Vec::new();
+        for u in &self.unit {
+            anchor.push(g.ports.mw[u.id]/g.base);
+            bounds.push((g.ports.pmin[u.id]/g.base,g.ports.pmax[u.id]/g.base));
+        }
+        let mut cuts=vec![Cut{a:vec![1.0;anchor.len()],b:load,margin:0.0}];
+        let mut x=vec![0.0;n+anchor.len()];
+        // Ground the reference. Off-nominal taps and phase shifts use
+        // exactly the convention of Problem::model, including signed x.
+        let mut entries=vec![(g.slack,g.slack,1.0)];
+        let mut fixed=Vec::new();
+        let mut weights=Vec::new();
+        for i in 0..n { fixed.push(-g.buses.demand[i].re-g.buses.shunt[i].re); }
+        for k in 0..g.m() {
+            let (i,j)=crate::verified::terminals(g,k).ok_or("DEVICE_ENDPOINTS")?;
+            let a=g.lines.circuits[k];
+            let tap=if a.ratio==0.0 {1.0} else {a.ratio};
+            let w=crate::verified::quotient(1.0,a.x*tap).ok_or("DC_REACTANCE")?;
+            weights.push(w);
+            let shift=w*(a.degrees*RAD);
+            fixed[i]+=shift; fixed[j]-=shift;
+            if i!=g.slack { entries.push((i,i,w)); }
+            if j!=g.slack { entries.push((j,j,w)); }
+            if i!=g.slack && j!=g.slack {
+                entries.push((i,j,-w)); entries.push((j,i,-w));
+            }
+        }
+        let sym=crate::sparse_csc::SymbolicFactor::kkt(n,&entries)?;
+        let p=&sym.angle;
+        let mut lu=crate::sparse_lu::NumericLU::new(&sym.pattern);
+        for (i,j,w) in entries { lu.a[sym.pattern.position(p[i],p[j])?]+=w; }
+        // Add only violated bounds, obtaining a line normal by one
+        // adjoint solve. Rank loss or an unresolved angle uses full QP.
+        let mut ready=false;
+        for step in 0..48 {
+            let (power,err)=crate::projection::nearest(&anchor,&bounds,&mut cuts)?;
+            x[n..].copy_from_slice(&power);
+            for i in 0..n { lu.rhs[p[i]]=fixed[i]; }
+            for (k,u) in self.unit.iter().enumerate() { lu.rhs[p[u.bus]]+=x[n+k]; }
+            lu.rhs[p[g.slack]]=0.0;
+            lu.solve_fixed(&sym,&mut ready).map_err(|_|"UNIFORM_SINGULAR")?;
+            for i in 0..n { x[i]=lu.solution[p[i]]+g.buses.va[g.slack]; }
+            let mut excess=0.0;
+            let mut worst=0;
+            let mut sign=0.0;
+            for k in 0..g.m() {
+                let cap=g.lines.rate[k]/g.base;
+                if cap<=0.0 { continue; }
+                let (i,j)=crate::verified::terminals(g,k).ok_or("DEVICE_ENDPOINTS")?;
+                let flow=weights[k]*(x[i]-x[j]-g.lines.circuits[k].degrees*RAD);
+                if flow.abs()-cap>excess {
+                    excess=flow.abs()-cap;
+                    worst=k;
+                    sign=if flow>0.0 {1.0} else {-1.0};
+                }
+            }
+            if excess==0.0 { return self.check_uniform(x,true,step+1,err); }
+            // One adjoint solve per violated line gives the derivative of
+            // its signed flow with respect to an injection at every bus.
+            lu.rhs.fill(0.0);
+            let (i,j)=crate::verified::terminals(g,worst).ok_or("DEVICE_ENDPOINTS")?;
+            lu.rhs[p[i]]=sign*weights[worst];
+            lu.rhs[p[j]]=-sign*weights[worst];
+            lu.rhs[p[g.slack]]=0.0;
+            lu.solve_fixed(&sym,&mut ready).map_err(|_|"UNIFORM_ADJOINT")?;
+            let mut a=Vec::new();
+            let mut b=-excess;
+            for (k,u) in self.unit.iter().enumerate() {
+                let d=lu.solution[p[u.bus]];
+                a.push(d);
+                b+=d*power[k];
+            }
+            cuts.push(Cut{a,b,margin:2e-12});
+        }
+        Err("PROJECTION_LIMIT")
+    }
+
+    fn check_uniform(&self,x:Vec<f64>,fast:bool,steps:usize,err:f64) -> Check<Solution> {
+        let bid=self.unit[0].b;
+        let mut displacement=0.0;
+        for (k,u) in self.unit.iter().enumerate() {
+            let change=x[self.g.n()+k]*self.g.base-self.g.ports.mw[u.id];
+            displacement+=change*change;
+        }
+        if !displacement.is_finite() || !crate::inside(0.0,err,1e-10) { return Err("PROJECTION_KKT"); }
+        let n=self.g.n();
+        let mut m=self.model(&x,&[],&[])?;
+        let mut state=State::start(x,&m,false);
+        state.z.fill(0.0);
+        for i in 0..n { state.y[i]=bid/self.scale; }
+        for (i,row) in m.eq.iter().enumerate() {
+            if !row.value.is_finite() { return Err("UNIFORM_EQUALITY"); }
+            state.primal=state.primal.max(row.value.abs());
+            for &(k,v) in &row.grad { m.grad[k]+=state.y[i]*v; }
+        }
+        for (i,row) in m.le.iter().enumerate() {
+            if !row.value.is_finite() || row.value>0.0 { return Err("UNIFORM_BOUND"); }
+            state.s[i]=-row.value;
+        }
+        for v in m.grad {
+            if !v.is_finite() { return Err("UNIFORM_DUAL"); }
+            state.dual=state.dual.max(v.abs());
+        }
+        if !crate::dispatch_residuals(state.primal,state.dual,state.comp,1e-10) {
+            return Err("UNIFORM_KKT");
+        }
+        let mut solution=self.answer(state,steps)?;
+        solution.allocation=Some((fast,steps,err,displacement));
+        Ok(solution)
+    }
+}

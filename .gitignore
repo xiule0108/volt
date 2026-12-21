@@ -1,0 +1,11 @@
+/.vendor_refs/
+/out/
+/bazel-*
+/tests/cases/*.m
+__pycache__/
+*.pyc
+.DS_Store
+.*.baiduyun.uploading.cfg
+/user.bazelrc
+/adapters/volt
+/evidence/volt

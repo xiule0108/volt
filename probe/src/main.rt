@@ -1,0 +1,100 @@
+//! Float and slice contracts for a single nodal active-power residual.
+//! Magnitudes and the strict convergence threshold are in per unit.
+//! Exit codes distinguish the checks even in a container with no standard IO.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? as item_at };
+
+/// Read a bus that the caller has established is in the residual vector.
+#[total]
+fn bus(values: &[f64], index: usize) -> f64
+    requires { index < length values.now }
+    ensures { item_at values.now index ≡ Some result }
+{
+    values[index]
+}
+
+/// The result follows IEEE binary64 subtraction, including finite overflow.
+#[total]
+fn mismatch(given: f64, calculated: f64) -> f64
+    requires specified { specs.Finite given }
+    requires evaluated { specs.Finite calculated }
+    ensures { result ≡ specs.delta given calculated }
+{
+    given - calculated
+}
+
+/// The strict comparison is important for a convergence test.
+#[total]
+fn passes(absolute: f64, tolerance: f64) -> bool
+    ensures { result ≡ specs.below absolute tolerance }
+{
+    absolute < tolerance
+}
+
+/// Reject a malformed input or a non-finite residual before testing tolerance.
+#[total]
+fn evaluate(given: &[f64], calculated: &[f64], index: usize, tolerance: f64) -> u8
+    ensures { result ≤ 4 }
+{
+    if given.len() != calculated.len() {
+        return 1;
+    }
+    if index >= given.len() {
+        return 1;
+    }
+    let p = bus(given, index);
+    let q = bus(calculated, index);
+    if !p.is_finite() || !q.is_finite() {
+        return 2;
+    }
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return 2;
+    }
+    let residual = mismatch(p, q);
+    if !residual.is_finite() {
+        return 3;
+    }
+    if passes(residual.abs(), tolerance) {
+        return 0;
+    }
+    4
+}
+
+#[total]
+fn main() -> u8 {
+    let specified = [1.0, -0.5, 0.25];
+    let computed = [1.0, -0.375, 0.5];
+    if evaluate(&specified, &computed, 0, 1e-8) != 0 {
+        return 10;
+    }
+    if evaluate(&specified, &computed, 1, 0.125) != 4 {
+        return 11;
+    }
+    if evaluate(&specified, &computed, 1, 0.25) != 0 {
+        return 12;
+    }
+    if evaluate(&specified, &computed, 2, 0.125) != 4 {
+        return 13;
+    }
+    if evaluate(&specified, &computed, 3, 0.125) != 1 {
+        return 14;
+    }
+    if evaluate(&specified, &[], 0, 0.125) != 1 {
+        return 15;
+    }
+    if evaluate(&[], &[], 0, 0.125) != 1 {
+        return 16;
+    }
+    if evaluate(&[f64::INFINITY], &[0.0], 0, 1e-8) != 2 {
+        return 17;
+    }
+    if evaluate(&specified, &computed, 0, 0.0) != 2 {
+        return 18;
+    }
+    if evaluate(&[f64::MAX], &[f64::MIN], 0, 1e-8) != 3 {
+        return 19;
+    }
+    0
+}

@@ -1,0 +1,22 @@
+(04:57:02) INFO: Current date is 2026-12-21
+(04:57:02) Computing main repo mapping: 
+(04:57:02) Loading: 
+(04:57:02) Loading: 0 packages loaded
+(04:57:03) Analyzing: target //neg_kobzg5fj:volt_proved (1 packages loaded, 0 targets configured)
+(04:57:03) Analyzing: target //neg_kobzg5fj:volt_proved (1 packages loaded, 0 targets configured)
+
+(04:57:03) INFO: Analyzed target //neg_kobzg5fj:volt_proved (1 packages loaded, 25 targets configured).
+(04:57:04) [4 / 10] Running the bodies step of //neg_kobzg5fj:volt_proved; 0s processwrapper-sandbox ... (3 actions running)
+(04:57:05) [6 / 10] Checking the theorem of //neg_kobzg5fj:volt_proved; 1s processwrapper-sandbox
+(04:57:15) [6 / 10] Checking the theorem of //neg_kobzg5fj:volt_proved; 11s processwrapper-sandbox
+(04:57:22) [7 / 10] [Prepa] Checking the verdict of //neg_kobzg5fj:volt_proved
+(04:57:24) [7 / 10] Checking the verdict of //neg_kobzg5fj:volt_proved; 1s processwrapper-sandbox
+(04:57:31) INFO: From Checking the verdict of //neg_kobzg5fj:volt_proved:
+note: `volt_proved::grid_ir::compile` is simplified only in part (simplify: the check of SSA form refused a step)
+(04:57:31) [8 / 10] [Prepa] RattlePublish neg_kobzg5fj/volt_proved
+(04:57:31) INFO: Found 1 target...
+Target //neg_kobzg5fj:volt_proved up-to-date:
+  bazel-bin/neg_kobzg5fj/volt_proved
+(04:57:31) INFO: Elapsed time: 29.099s, Critical Path: 27.74s
+(04:57:31) INFO: 10 processes: 5 internal, 5 processwrapper-sandbox.
+(04:57:31) INFO: Build completed successfully, 10 total actions

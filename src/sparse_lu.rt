@@ -1,0 +1,390 @@
+//! Numerical right-looking sparse LU. The symbolic factor is read-only.
+//! Only the exact nonzero values, right hand sides and triangular factors
+//! are worker-local. A small relative pivot triggers sparse partial pivoting.
+#![dialect(Rust)]
+use crate::sparse_csc::{Pattern, SymbolicFactor};
+
+pub struct NumericLU {
+    pub a: Vec<f64>,
+    pub rhs: Vec<f64>,
+    pub solution: Vec<f64>,
+    factor: Vec<f64>,
+    residual: Vec<f64>,
+    correction: Vec<f64>,
+    pub repivots: usize,
+    pub entries: Vec<(usize,usize,usize)>,
+}
+
+impl NumericLU {
+    pub fn new(pat: &Pattern) -> NumericLU {
+        NumericLU {
+            a: vec![0.0; pat.nnz()],
+            rhs: vec![0.0; pat.n()],
+            solution: vec![0.0; pat.n()],
+            factor: vec![0.0; pat.nnz()],
+            residual: vec![0.0; pat.n()],
+            correction: vec![0.0; pat.n()],
+            repivots: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.a.fill(0.0);
+        self.rhs.fill(0.0);
+    }
+
+    // Fixed coefficient matrix, multiple right-hand sides. Accept reuse
+    // only after the same residual test as a fresh factorization.
+    pub fn solve_fixed(&mut self,sym:&SymbolicFactor,ready:&mut bool) -> Result<(),usize> {
+        if *ready {
+            self.solution.copy_from_slice(&self.rhs);
+            substitute(&sym.pattern,&self.factor,&mut self.solution);
+            if self.accurate(sym) || self.refine(sym) { return Ok(()); }
+        }
+        let before=self.repivots;
+        self.solve(sym)?;
+        *ready=self.repivots==before;
+        Ok(())
+    }
+
+    /// A success includes a scaled backward-error check against the original
+    /// CSC matrix, not the potentially perturbed triangular factors.
+    pub fn solve(&mut self, sym: &SymbolicFactor) -> Result<(), usize> {
+        let a = &sym.pattern;
+        self.factor.copy_from_slice(&self.a);
+        self.solution.copy_from_slice(&self.rhs);
+        if factorize(a, &sym.scatter, &mut self.factor) {
+            substitute(a, &self.factor, &mut self.solution);
+            if self.accurate(sym) || self.refine(sym) {
+                return Ok(());
+            }
+        }
+        self.repivots += 1;
+        self.solution.copy_from_slice(&self.rhs);
+        pivot_solve(a, &self.a, &mut self.solution)?;
+        if self.accurate(sym) {
+            Ok(())
+        } else {
+            let mut worst = 0;
+            for i in 0..a.n() {
+                if !self.residual[i].is_finite()
+                    || self.residual[i].abs() > self.residual[worst].abs()
+                {
+                    worst = i;
+                }
+            }
+            Err(worst)
+        }
+    }
+
+    /// Solve A*delta = b - A*x using the current factors and then check
+    /// the *new* residual. Stop immediately when improvement stalls. This
+    /// path never commits a failed correction as the next Newton state.
+    fn refine(&mut self, sym: &SymbolicFactor) -> bool {
+        let mut previous = f64::INFINITY;
+        for _ in 0..2 {
+            let mut norm: f64 = 0.0;
+            for i in 0..self.residual.len() {
+                let r = self.residual[i];
+                if !r.is_finite() || !self.solution[i].is_finite() {
+                    return false;
+                }
+                norm = norm.max(r.abs());
+            }
+            if norm >= previous {
+                return false;
+            }
+            previous = norm;
+            self.correction.copy_from_slice(&self.residual);
+            substitute(&sym.pattern, &self.factor, &mut self.correction);
+            for i in 0..self.solution.len() {
+                let x = self.solution[i] + self.correction[i];
+                if !x.is_finite() {
+                    return false;
+                }
+                self.solution[i] = x;
+            }
+            if self.accurate(sym) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn accurate(&mut self, sym: &SymbolicFactor) -> bool {
+        let pat = &sym.pattern;
+        self.residual.copy_from_slice(&self.rhs);
+        let mut scale: f64 = 1.0;
+        for j in 0..pat.n() {
+            let x = self.solution[j];
+            if !x.is_finite() || !self.rhs[j].is_finite() {
+                return false;
+            }
+            scale = scale.max(self.rhs[j].abs());
+        }
+        if !sym.product.residual(&self.a, &self.solution, &mut self.residual) {
+            return false;
+        }
+        crate::verified::accurate(&self.residual, 1e-9 * scale)
+    }
+}
+
+// The strict lower triangle stores -L, so updates use an additive FMA.
+// No numerical fill is discarded, even when an entry is tiny.
+fn factorize(
+    a: &Pattern,
+    scatter: &[crate::verified::Schedule],
+    x: &mut [f64],
+) -> bool {
+    for k in 0..a.n() {
+        let start = a.diag[k] + 1;
+        let end = a.ptr[k + 1];
+        let pivot = x[a.diag[k]];
+        let inverse = match crate::verified::quotient(-1.0, pivot) {
+            Some(x) => x,
+            None => return false,
+        };
+        for idx in start..end {
+            let m = x[idx] * inverse;
+            if !m.is_finite() || m.abs() > 32.0 {
+                return false;
+            }
+            x[idx] = m;
+        }
+        if !scatter[k].eliminate(x) {
+            return false;
+        }
+    }
+    true
+}
+
+fn substitute(a: &Pattern, lu: &[f64], b: &mut [f64]) {
+    // Forward substitution with an implicit unit diagonal.
+    for k in 0..a.n() {
+        let rhs = b[k];
+        for p in a.diag[k] + 1..a.ptr[k + 1] {
+            let i = a.row[p];
+            b[i] = crate::accumulate(lu[p], rhs, b[i]);
+        }
+    }
+    // Back substitution in descending column order.
+    for k in (0..a.n()).rev() {
+        let d = a.diag[k];
+        b[k] = crate::verified::quotient(b[k], lu[d]).unwrap_or(f64::NAN);
+        let rhs = -b[k];
+        for p in a.ptr[k]..d {
+            let i = a.row[p];
+            b[i] = crate::accumulate(lu[p], rhs, b[i]);
+        }
+    }
+}
+
+type SparseRow = Vec<(usize, f64)>;
+
+fn lookup(row: &SparseRow, column: usize) -> f64 {
+    match row.binary_search_by_key(&column, |e| e.0) {
+        Ok(k) => row[k].1,
+        Err(_) => 0.0,
+    }
+}
+
+/// Merge two sorted rows, computing (row + multiplier * pivot) after k.
+/// Row exchanges may introduce fill outside the static elimination tree.
+fn reduce(row: &SparseRow, pivot: &SparseRow, k: usize, mult: f64) -> SparseRow {
+    let mut next = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    while i < row.len() || j < pivot.len() {
+        let left = if i < row.len() {
+            row[i].0
+        } else {
+            usize::MAX
+        };
+        let right = if j < pivot.len() {
+            pivot[j].0
+        } else {
+            usize::MAX
+        };
+        let col = left.min(right);
+        let mut value = 0.0;
+        if left == col {
+            value = row[i].1;
+            i += 1;
+        }
+        if right == col {
+            value = crate::accumulate(mult, pivot[j].1, value);
+            j += 1;
+        }
+        if col > k && value != 0.0 {
+            next.push((col, value));
+        }
+    }
+    next
+}
+
+// Keep row identities stable. The two maps model exactly the row swaps of
+// the original partial pivoting algorithm, including equal-magnitude ties.
+// A column's work list may contain stale entries after cancellation. Verify
+// each against the row, deduplicate reinsertions, and ignore consumed rows.
+fn pivot_solve(a: &Pattern, matrix: &[f64], b: &mut [f64]) -> Result<(), usize> {
+    let n = a.n();
+    let mut rows: Vec<SparseRow> = vec![Vec::new(); n];
+    let mut columns: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut order: Vec<usize> = (0..n).collect();
+    let mut position = order.clone();
+    for j in 0..n {
+        for p in a.ptr[j]..a.ptr[j + 1] {
+            if matrix[p] != 0.0 {
+                rows[a.row[p]].push((j, matrix[p]));
+                columns[j].push(a.row[p]);
+            }
+        }
+    }
+    for k in 0..n {
+        let mut candidates = std::mem::take(&mut columns[k]);
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut best = 0.0;
+        let mut selected = k;
+        for &id in &candidates {
+            let i = position[id];
+            if i < k { continue; }
+            let x = lookup(&rows[id], k).abs();
+            if x > best || (x == best && i < selected) {
+                selected = i;
+                best = x;
+            }
+        }
+        if !crate::denominator(best) {
+            return Err(k);
+        }
+        order.swap(selected, k);
+        position[order[k]] = k;
+        position[order[selected]] = selected;
+        b.swap(selected, k);
+        let pivot_id = order[k];
+        let pivot = lookup(&rows[pivot_id], k);
+        for id in candidates {
+            let i = position[id];
+            if i <= k { continue; }
+            let v = lookup(&rows[id], k);
+            if v == 0.0 { continue; }
+            let mult = crate::verified::quotient(-v, pivot).ok_or(k)?;
+            let next = reduce(&rows[id], &rows[pivot_id], k, mult);
+            let mut old = 0;
+            for &(col, _) in &next {
+                while old < rows[id].len() && rows[id][old].0 < col {
+                    old += 1;
+                }
+                if old == rows[id].len() || rows[id][old].0 != col {
+                    columns[col].push(id);
+                }
+            }
+            rows[id] = next;
+            b[i] = crate::accumulate(mult, b[k], b[i]);
+        }
+    }
+    for i in (0..n).rev() {
+        let row = &rows[order[i]];
+        let mut value = b[i];
+        for &(j, v) in row {
+            if j > i {
+                value = crate::accumulate(-v, b[j], value);
+            }
+        }
+        b[i] = crate::verified::quotient(value, lookup(row, i)).ok_or(i)?;
+        if !b[i].is_finite() {
+            return Err(i);
+        }
+    }
+    Ok(())
+}
+
+// KKT systems contain many zero dual diagonals. Keep an index of candidate
+// rows by column. A row keeps its identity until chosen as a pivot, and fill
+// adds only newly present columns. Recheck the original matrix after solving.
+impl NumericLU {
+    // The symmetric KKT pattern has dual diagonals near zero. A temporary
+    // static elimination may produce large multipliers. Accept it only after
+    // the original right-hand side passes the existing backward-error gate.
+    fn trial_market(&mut self,sym:&SymbolicFactor) -> bool {
+        let a=&sym.pattern;
+        self.factor.copy_from_slice(&self.a);
+        for k in 0..a.n() {
+            let start=a.diag[k]+1;
+            let end=a.ptr[k+1];
+            let inv=match crate::verified::quotient(-1.0,self.factor[a.diag[k]]) {
+                Some(value)=>value, None=>return false,
+            };
+            for entry in &mut self.factor[start..end] {
+                *entry*=inv;
+                if !entry.is_finite() { return false; }
+            }
+            if !sym.scatter[k].eliminate(&mut self.factor) { return false; }
+        }
+        self.solution.copy_from_slice(&self.rhs);
+        substitute(a,&self.factor,&mut self.solution);
+        self.accurate(sym) || self.refine(sym)
+    }
+
+    pub fn solve_market(&mut self,sym:&SymbolicFactor) -> Result<(),usize> {
+        let a=&sym.pattern;
+        let n=a.n();
+        if self.trial_market(sym) { return Ok(()); }
+        let mut b=self.rhs.clone();
+        let mut rows:Vec<SparseRow>=vec![Vec::new();n];
+        let mut cols=vec![Vec::new();n];
+        let mut used=vec![false;n];
+        let mut order=Vec::new();
+        for j in 0..n {
+            for k in a.ptr[j]..a.ptr[j+1] {
+                let v=self.a[k];
+                if v!=0.0 {
+                    rows[a.row[k]].push((j,v));
+                    cols[j].push(a.row[k]);
+                }
+            }
+        }
+        for k in 0..n {
+            let mut options=std::mem::take(&mut cols[k]);
+            options.sort_unstable();
+            options.dedup();
+            let mut best=0.0;
+            let mut row=n;
+            for &i in &options {
+                if !used[i] {
+                    let v=lookup(&rows[i],k).abs();
+                    if v>best { best=v; row=i; }
+                }
+            }
+            if row==n || !crate::denominator(best) { return Err(k); }
+            let pivot=lookup(&rows[row],k);
+            used[row]=true;
+            order.push(row);
+            for i in options {
+                if used[i] { continue; }
+                let v=lookup(&rows[i],k);
+                if v==0.0 { continue; }
+                let m=crate::verified::quotient(-v,pivot).ok_or(k)?;
+                let next=reduce(&rows[i],&rows[row],k,m);
+                let mut old=0;
+                for &(j,_) in &next {
+                    while old<rows[i].len() && rows[i][old].0<j { old+=1; }
+                    if old==rows[i].len() || rows[i][old].0!=j { cols[j].push(i); }
+                }
+                rows[i]=next;
+                b[i]=crate::accumulate(m,b[row],b[i]);
+            }
+        }
+        for j in (0..n).rev() {
+            let i=order[j];
+            let mut value=b[i];
+            for &(k,v) in &rows[i] {
+                if k>j { value=crate::accumulate(-v,self.solution[k],value); }
+            }
+            self.solution[j]=crate::verified::quotient(value,lookup(&rows[i],j)).ok_or(j)?;
+        }
+        if self.accurate(sym) { Ok(()) } else { self.solve(sym) }
+    }
+}

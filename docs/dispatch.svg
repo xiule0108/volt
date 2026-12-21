@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 390" width="900" height="390" role="img">
+<title>One generator, two dispatch conventions</title>
+<rect width="900" height="390" rx="16" fill="#f6f8fb"/>
+<g font-family="Inter, system-ui, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" fill="#132c40">
+<text x="32" y="44" fill="#132c40" font-size="25" font-weight="700" text-anchor="start">One generator, two dispatch conventions</text>
+<text x="32" y="75" fill="#42596b" font-size="16" font-weight="400" text-anchor="start">Bus 4231 · generator row 126 · lossless DC dispatch · MW</text>
+<text x="32" y="123" fill="#132c40" font-size="16" font-weight="600" text-anchor="start">Input schedule</text>
+<rect x="245" y="107" width="490.5159999999999" height="20" rx="3" fill="#5d7183"/>
+<text x="746.5159999999998" y="123" fill="#5d7183" font-size="16" font-weight="650" text-anchor="start">2,641.24</text>
+<text x="32" y="173" fill="#132c40" font-size="16" font-weight="600" text-anchor="start">Original MATPOWER</text>
+<rect x="245" y="157" width="251.25643814418032" height="20" rx="3" fill="#9b5628"/>
+<text x="507.2564381441803" y="173" fill="#9b5628" font-size="16" font-weight="650" text-anchor="start">1,352.92</text>
+<text x="32" y="223" fill="#132c40" font-size="16" font-weight="600" text-anchor="start">VOLT RC5</text>
+<rect x="245" y="207" width="482.563004108598" height="20" rx="3" fill="#9b5628"/>
+<text x="738.5630041085981" y="223" fill="#9b5628" font-size="16" font-weight="650" text-anchor="start">2,598.42</text>
+<text x="32" y="273" fill="#132c40" font-size="16" font-weight="600" text-anchor="start">Matched MATPOWER</text>
+<rect x="245" y="257" width="489.8993631267894" height="20" rx="3" fill="#006a69"/>
+<text x="745.8993631267895" y="273" fill="#006a69" font-size="16" font-weight="650" text-anchor="start">2,637.92</text>
+<text x="32" y="323" fill="#132c40" font-size="16" font-weight="600" text-anchor="start">VOLT RC6</text>
+<rect x="245" y="307" width="489.89936312682505" height="20" rx="3" fill="#006a69"/>
+<text x="745.899363126825" y="323" fill="#006a69" font-size="16" font-weight="650" text-anchor="start">2,637.92</text>
+<text x="245" y="365" fill="#42596b" font-size="14" font-weight="450" text-anchor="start">Both matched solves use the original input schedule as their anchor.</text>
+</g></svg>

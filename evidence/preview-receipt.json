@@ -1,0 +1,11 @@
+{
+  "run_id": 50735310927,
+  "job_id": 156558179190,
+  "result": "success",
+  "artifact_id": 17410034468,
+  "bytes": 4267900,
+  "sha256": "7f1959f65d7b7d21b1dfa72e3c5c13cfbfb8aa7f5011de3f16eb17f5ff376e1d",
+  "revision": "e6d1841837fa36c401b97906a332917aa1068f5e",
+  "start": "2026-12-21T05:27:08Z",
+  "end": "2026-12-21T05:32:58Z"
+}

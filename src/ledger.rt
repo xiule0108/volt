@@ -1,0 +1,449 @@
+//! Engineering units to a checked positive-sequence network. All functions
+//! operate on caller-owned data. Physical bus IDs survive busbar fusion.
+#![dialect(Rust)]
+use crate::grid_ir::{Check, Table, Tables, external_id};
+use crate::kirchhoff_spec::{C, complex, series_pu, shunt_pu};
+use crate::parser_json::Cursor;
+
+pub const SQRT3: f64 = 1.7320508075688772;
+
+#[derive(Default)]
+struct Input {
+    base: f64, hz: f64, nodes: Table, generators: Table, loads: Table,
+    lines: Table, t2: Table, t3: Table, switches: Table, sources: Table, shunts: Table,
+}
+
+fn read(file: &str) -> Check<Input> {
+    let mut c = Cursor::new(file);
+    let mut d = Input::default();
+    let mut seen = Vec::new();
+    c.expect(b'{')?;
+    loop {
+        let key = c.key()?;
+        if seen.contains(&key) { return Err("DUPLICATE_FIELD"); }
+        seen.push(key);
+        c.expect(b':')?;
+        match key {
+            "baseMVA" => d.base = c.numeric()?,
+            "frequencyHz" => d.hz = c.numeric()?,
+            "nodes" => d.nodes = c.matrix(false)?,
+            "generators" => d.generators = c.matrix(false)?,
+            "loads" => d.loads = c.matrix(false)?,
+            "lines" => d.lines = c.matrix(false)?,
+            "trafo" => d.t2 = c.matrix(false)?,
+            "trafo3w" => d.t3 = c.matrix(false)?,
+            "switches" => d.switches = c.matrix(false)?,
+            "sources" => d.sources = c.matrix(false)?,
+            "shunts" => d.shunts = c.matrix(false)?,
+            _ => return Err("UNKNOWN_LEDGER_FIELD"),
+        }
+        if c.consume(b'}') { break; }
+        c.expect(b',')?;
+    }
+    c.end()?;
+    if d.base <= 0.0 || d.hz <= 0.0 || d.nodes.len()==0 { return Err("LEDGER_BASE"); }
+    Ok(d)
+}
+
+fn checked(t: &Table, n: usize) -> Check<()> {
+    let mut keys = Vec::new();
+    for k in 0..t.len() {
+        let a = t.row(k,n)?;
+        if a.len()!=n { return Err("LEDGER_COLUMNS"); }
+        keys.push(external_id(a[0])?);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.len()!=t.len() { return Err("DUPLICATE_EQUIPMENT_ID"); }
+    Ok(())
+}
+
+fn bit(x: f64) -> Check<bool> {
+    if x!=0.0 && x!=1.0 { return Err("SWITCH_OR_SERVICE_STATE"); }
+    Ok(x==1.0)
+}
+
+fn append(t: &mut Table, row: &[f64]) -> Check<()> {
+    for &v in row {
+        if !v.is_finite() { return Err("NONFINITE_EQUIPMENT"); }
+        t.data.push(v);
+    }
+    t.finish_row();
+    Ok(())
+}
+
+pub struct LineInfo {
+    pub kind: usize, pub id: usize, pub winding: usize, pub ka: f64, pub iron: f64,
+}
+
+#[derive(Default)]
+pub struct Meta {
+    // (original ID, compiled bus index, interrupting kA)
+    pub buses: Vec<(usize, usize, f64)>,
+    pub ports: Vec<usize>,
+    pub devices: Vec<LineInfo>,
+    pub ends: Vec<(usize,usize)>,
+    pub excluded: Vec<(usize, usize)>,
+}
+
+struct Builder {
+    t: Tables, meta: Meta, next: usize, sc: bool, equivalent: bool,
+    index: Vec<(usize,usize)>, open: Vec<(usize,usize,usize)>,
+}
+
+impl Builder {
+    fn bus(&self, raw: f64) -> Check<usize> {
+        let id = external_id(raw)?;
+        let p = self.index.binary_search_by_key(&id, |x| x.0).map_err(|_| "UNKNOWN_NODE")?;
+        Ok(self.meta.buses[self.index[p].1].1)
+    }
+    fn id(&self, i: usize) -> f64 { self.t.bus.data[13*i] }
+    fn kv(&self, i: usize) -> f64 { self.t.bus.data[13*i+9] }
+    fn node(&mut self, id: f64, kv: f64, min: f64, max: f64) -> Check<usize> {
+        if kv<=0.0 || min<=0.0 || max<min { return Err("NODE_RATING"); }
+        let i = self.t.bus.len();
+        append(&mut self.t.bus,&[id,1.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,kv,1.0,max,min])?;
+        Ok(i)
+    }
+    fn auxiliary(&mut self, kv: f64) -> Check<usize> {
+        self.next += 1;
+        external_id(self.next as f64)?;
+        self.node(self.next as f64,kv,0.01,3.0)
+    }
+    fn nodes(&mut self,d: &Input) -> Check<()> {
+        let n=d.nodes.len();
+        let mut parent: Vec<usize>=(0..n).collect();
+        for i in 0..n {
+            let id=external_id(d.nodes.row(i,5)?[0])?;
+            self.index.push((id,i));
+            self.next=self.next.max(id);
+            self.meta.buses.push((id,i,0.0));
+        }
+        self.index.sort_unstable();
+        let mut contacts=Vec::new();
+        for k in 0..d.switches.len() {
+            let r=d.switches.row(k,5)?;
+            let i=self.bus(r[1])?;
+            let id=external_id(r[3])?;
+            let closed=bit(r[4])?;
+            if r[2]==0.0 {
+                let j=self.bus(r[3])?;
+                if i==j || d.nodes.row(i,5)?[1]!=d.nodes.row(j,5)?[1] { return Err("INVALID_BUS_TIE"); }
+                if closed {
+                    let a=parent[i]; let b=parent[j];
+                    for p in &mut parent { if *p==a.max(b) { *p=a.min(b); } }
+                }
+            } else {
+                let kind=external_id(r[2])?;
+                let (table,sides)=match kind {
+                    1 => (&d.lines,2), 2 => (&d.t2,2), 3 => (&d.t3,3),
+                    _ => return Err("SWITCH_KIND"),
+                };
+                let mut found=false;
+                for e in 0..table.len() {
+                    let a=table.row(e,sides+1)?;
+                    if a[0]==r[3] && a[1..=sides].contains(&r[1]) { found=true; }
+                }
+                if !found { return Err("SWITCH_TERMINAL"); }
+                let key=(kind,id,external_id(r[1])?);
+                if contacts.contains(&key) { return Err("DUPLICATE_TERMINAL"); }
+                contacts.push(key);
+                if !closed { self.open.push(key); }
+            }
+        }
+        for i in 0..n {
+            let a=d.nodes.row(i,5)?;
+            if a[4]<0.0 || a[2]<=0.0 || a[1]<=0.0 || a[3]<a[2] { return Err("NODE_RATING"); }
+            let j=if parent[i]==i {
+                self.node(a[0],a[1],a[2],a[3])?
+            } else {
+                let p=self.meta.buses[parent[i]].1;
+                let v=&mut self.t.bus.data;
+                v[p*13+11]=v[p*13+11].min(a[3]);
+                v[p*13+12]=v[p*13+12].max(a[2]);
+                if v[p*13+11]<v[p*13+12] { return Err("TIE_VOLTAGE_LIMITS"); }
+                p
+            };
+            self.meta.buses[i].1=j;
+            self.meta.buses[i].2=a[4];
+        }
+        Ok(())
+    }
+
+    fn injections(&mut self,d: &Input) -> Check<()> {
+        for k in 0..d.loads.len() {
+            let a=d.loads.row(k,4)?;
+            let i=self.bus(a[1])?;
+            self.t.bus.data[13*i+2]+=a[2];
+            self.t.bus.data[13*i+3]+=a[3];
+        }
+        for k in 0..d.shunts.len() {
+            let a=d.shunts.row(k,4)?;
+            let i=self.bus(a[1])?;
+            if !self.sc {
+                self.t.bus.data[13*i+4]+=a[2];
+                self.t.bus.data[13*i+5]+=a[3];
+            }
+        }
+        let mut refs=0;
+        for k in 0..d.generators.len() {
+            let a=d.generators.row(k,10)?;
+            let i=self.bus(a[1])?;
+            let bus=self.id(i);
+            if bit(a[2])? {
+                refs+=1;
+                self.t.bus.data[13*i+1]=3.0;
+            } else if self.t.bus.data[13*i+1]!=3.0 { self.t.bus.data[13*i+1]=2.0; }
+            self.t.bus.data[13*i+7]=a[5];
+            append(&mut self.t.generators,&[bus,a[3],a[4],a[9],a[8],a[5],d.base,1.0,a[7],a[6]])?;
+            if a.len()==13 { append(&mut self.t.cost,&[2.0,0.0,0.0,3.0,a[10],a[11],a[12]])?; }
+            self.meta.ports.push(external_id(a[0])?);
+        }
+        if refs!=1 { return Err("ONE_REFERENCE_REQUIRED"); }
+        let mut grid=Vec::new();
+        for k in 0..d.sources.len() {
+            let a=d.sources.row(k,3)?;
+            let i=self.bus(a[0])?;
+            if a[1]<=0.0 || a[2]<0.0 { return Err("SOURCE_RATING"); }
+            grid.push(i);
+            if self.sc {
+                let x=1.1*d.base/a[1]/(1.0+a[2]*a[2]).sqrt();
+                let y=complex(1.0,0.0).quotient(complex(a[2]*x,x)).ok_or("SOURCE_IMPEDANCE")?;
+                self.t.bus.data[13*i+4]+=y.re*d.base;
+                self.t.bus.data[13*i+5]+=y.im*d.base;
+            }
+        }
+        if self.sc {
+            for k in 0..d.generators.len() {
+                if !grid.contains(&self.bus(d.generators.row(k,10)?[1])?) { return Err("MISSING_SOURCE_IMPEDANCE"); }
+            }
+        }
+        Ok(())
+    }
+
+    fn link(&mut self, i: usize, j: usize, z: C, b: f64, s: f64, tap: f64, shift: f64, info: LineInfo) -> Check<()> {
+        let f=self.id(i); let t=self.id(j);
+        if i==j || tap<=0.0 || z.norm()==0.0 { return Err("INVALID_DEVICE_LINK"); }
+        append(&mut self.t.branch,&[f,t,z.re,z.im,b,s,0.0,0.0,tap,shift,1.0,-360.0,360.0])?;
+        let row=self.t.branch.row(self.meta.devices.len(),13)?;
+        if !crate::same_coordinate(external_id(row[0])?,external_id(row[1])?,external_id(f)?,external_id(t)?) {
+            return Err("DEVICE_ORIENTATION");
+        }
+        self.meta.ends.push((i,j));
+        self.meta.devices.push(info);
+        Ok(())
+    }
+
+    // Pi magnetizing branch. Conductance goes into the two terminal shunts.
+    fn iron(&mut self,i: usize,j: usize,s: f64,kw: f64,i0: f64,tap: f64) -> Check<f64> {
+        let p=crate::verified::scaled(kw,0.001);
+        let a=crate::verified::scaled(s,if self.equivalent {i0.abs()} else {i0})*0.01;
+        if p<0.0 || a<p || tap<=0.0 { return Err("TRANSFORMER_NO_LOAD"); }
+        if self.sc { return Ok(0.0); }
+        self.t.bus.data[13*i+4]+=0.5*p/(tap*tap);
+        self.t.bus.data[13*j+4]+=0.5*p;
+        Ok(-(a*a-p*p).sqrt()/self.t.base)
+    }
+
+    fn equipment(&mut self,table: &Table,kind: usize,hz: f64) -> Check<()> {
+        let base=self.t.base;
+        let sides=if kind==3 {3} else {2};
+        for k in 0..table.len() {
+            let a=table.row(k,1)?;
+            let id=external_id(a[0])?;
+            let mut b=[0usize;3];
+            let mut opened=[false;3];
+            let mut n=0;
+            for p in 0..sides {
+                b[p]=self.bus(a[p+1])?;
+                opened[p]=self.open.contains(&(kind,id,external_id(a[p+1])?));
+                if opened[p] { n+=1; }
+            }
+            if !bit(a[a.len()-1])? || n==sides {
+                self.meta.excluded.push((kind,id)); continue;
+            }
+            for p in 0..sides {
+                if opened[p] { b[p]=self.auxiliary(self.kv(b[p]))?; }
+            }
+            let i=b[0]; let j=b[1];
+            let kv=self.kv(i);
+            if kind==1 {
+                let count=external_id(a[8])? as f64;
+                if a[3]<=0.0 || (!self.equivalent && (a[4]<0.0 || a[6]<0.0)) || a[7]<0.0 || kv!=self.kv(j) { return Err("LINE_DATA"); }
+                let z=series_pu(complex(a[4],a[5]).scale(a[3]/count),kv,base).ok_or("LINE_Z")?;
+                let siemens=6.283185307179586*hz*a[6]*1e-9*a[3]*count;
+                let y=shunt_pu(complex(0.0,siemens),kv,base).ok_or("LINE_B")?;
+                let ka=a[7]*count;
+                self.link(i,j,z,if self.sc {0.0} else {y.im},SQRT3*kv*ka,1.0,0.0,
+                    LineInfo{kind,id,winding:0,ka,iron:0.0})?;
+            } else if kind==2 {
+                if a[6]<=0.0 { return Err("TRANSFORMER_TAP"); }
+                let mut z=impedance(base,a[3],a[4],if self.equivalent {a[5].abs()} else {a[5]},self.sc)?;
+                if self.equivalent && a[5]<0.0 { z.re= -z.re; }
+                let tap=if self.sc {1.0} else {a[6]};
+                let ch=self.iron(i,j,a[3],a[8],a[9],tap)?;
+                self.link(i,j,z,ch,a[3],tap,a[7],LineInfo{kind,id,winding:0,ka:0.0,iron:a[8]*0.0005/base})?;
+            } else {
+                if a[13]<=0.0 { return Err("TRANSFORMER_TAP"); }
+                let hm=impedance(base,a[4].min(a[5]),a[7],a[10],self.sc)?;
+                let ml=impedance(base,a[5].min(a[6]),a[8],a[11],self.sc)?;
+                let hl=impedance(base,a[4].min(a[6]),a[9],a[12],self.sc)?;
+                let z=[hm.add(hl).sub(ml),hm.add(ml).sub(hl),hl.add(ml).sub(hm)];
+                let star=self.auxiliary(kv)?;
+                let tap=if self.sc {1.0} else {a[13]};
+                let ch=self.iron(i,star,a[4],a[16],a[17],tap)?;
+                for p in 0..3 {
+                    let (f,t,r,angle,mag)=if p==0 { (i,star,tap,0.0,ch) } else { (star,b[p],1.0,a[13+p],0.0) };
+                    self.link(f,t,z[p].scale(0.5),mag,a[4+p],r,angle,LineInfo{kind,id,winding:p+1,ka:0.0,iron:if p==0 {a[16]*0.0005/base} else {0.0}})?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn impedance(base: f64,s: f64,vk: f64,vkr: f64,sc: bool) -> Check<C> {
+    if s<=0.0 || vk<=0.0 || vkr<0.0 || vkr>vk { return Err("TRANSFORMER_Z"); }
+    let x=(vk*vk-vkr*vkr).sqrt()*0.01;
+    let factor=if sc {0.95*1.1/(1.0+0.6*x)} else {1.0};
+    Ok(complex(vkr*0.01,x).scale(factor*base/s))
+}
+
+pub fn convert(text: &str,sc: bool) -> Check<(Tables,Meta)> {
+    let trimmed=text.trim_start();
+    let text=trimmed.strip_prefix('\u{feff}').unwrap_or(trimmed);
+    let d=if text.starts_with('{') { read(text)? } else { workbook(text)? };
+    finish(d,sc,false)
+}
+
+fn finish(d:Input,sc:bool,equivalent:bool) -> Check<(Tables,Meta)> {
+    checked(&d.nodes,5)?; let width=if d.generators.len()>0 && d.generators.row(0,10)?.len()==10 {10} else {13};
+    checked(&d.generators,width)?; checked(&d.loads,4)?;
+    checked(&d.lines,10)?; checked(&d.t2,11)?; checked(&d.t3,19)?;
+    checked(&d.switches,5)?; checked(&d.sources,3)?; checked(&d.shunts,4)?;
+    let mut w=Builder{t:Tables::default(),meta:Meta::default(),next:0,sc,equivalent,index:Vec::new(),open:Vec::new()};
+    w.t.base=d.base;
+    w.nodes(&d)?;
+    w.injections(&d)?;
+    w.equipment(&d.lines,1,d.hz)?;
+    w.equipment(&d.t2,2,d.hz)?;
+    w.equipment(&d.t3,3,d.hz)?;
+    if w.meta.devices.len()!=w.t.branch.len() { return Err("DEVICE_COUNT"); }
+    Ok((w.t,w.meta))
+}
+
+// A single plain-text workbook. Headers are checked exactly so that pasting
+// an old or reordered spreadsheet never silently changes the unit convention.
+fn workbook(file:&str) -> Check<Input> {
+    let mut d=Input::default();
+    let mut lines=file.lines();
+    let first=lines.next().ok_or("LEDGER_BASE")?.trim();
+    let second=lines.next().ok_or("LEDGER_BASE")?.trim();
+    d.base=crate::parser_matpower::number(first.strip_prefix("baseMVA,").ok_or("LEDGER_BASE")?.trim())?;
+    d.hz=crate::parser_matpower::number(second.strip_prefix("frequencyHz,").ok_or("LEDGER_BASE")?.trim())?;
+    let mut section="";
+    let mut seen=Vec::new();
+    let mut width=0;
+    while let Some(raw)=lines.next() {
+        let line=raw.trim();
+        if line.is_empty() { continue; }
+        if line.starts_with('[') {
+            section=line;
+            if seen.contains(&line) { return Err("DUPLICATE_SECTION"); }
+            seen.push(line);
+            let header=lines.next().ok_or("COLUMN_HEADER")?.trim();
+            let expected=match section {
+                "[nodes]"=>"id,kv,min_pu,max_pu,limit_ka",
+                "[generators]"=>"id,bus,reference,p_mw,q_mvar,vm_pu,pmin_mw,pmax_mw,qmin_mvar,qmax_mvar,c2,c1,c0",
+                "[sources]"=>"bus,s_sc_max_mva,rx_max",
+                "[loads]"=>"id,bus,p_mw,q_mvar",
+                "[lines]"=>"id,from,to,km,r_ohm_km,x_ohm_km,c_nf_km,max_ka,parallel,in_service",
+                "[trafo]"=>"id,hv,lv,sn_mva,vk_pct,vkr_pct,hv_ratio,shift_deg,pfe_kw,i0_pct,in_service",
+                "[trafo3w]"=>"id,hv,mv,lv,sn_h,sn_m,sn_l,vk_hm,vk_ml,vk_hl,vkr_hm,vkr_ml,vkr_hl,hv_ratio,shift_m,shift_l,pfe_kw,i0_pct,in_service",
+                "[switches]"=>"id,bus,kind,element,closed",
+                "[shunts]"=>"id,bus,gs_mw,bs_mvar",
+                _=>return Err("UNKNOWN_SECTION"),
+            };
+            if header!=expected && !(section=="[generators]" && header=="id,bus,reference,p_mw,q_mvar,vm_pu,pmin_mw,pmax_mw,qmin_mvar,qmax_mvar") { return Err("COLUMN_HEADER"); }
+            width=header.split(',').count();
+        } else {
+            let table=match section {
+                "[nodes]"=>&mut d.nodes,"[generators]"=>&mut d.generators,
+                "[sources]"=>&mut d.sources,"[loads]"=>&mut d.loads,"[lines]"=>&mut d.lines,
+                "[trafo]"=>&mut d.t2,"[trafo3w]"=>&mut d.t3,"[switches]"=>&mut d.switches,
+                "[shunts]"=>&mut d.shunts,_=>return Err("MISSING_SECTION"),
+            };
+            let start=table.data.len();
+            for col in line.split(',') { table.data.push(crate::parser_matpower::number(col.trim())?); }
+            if table.data.len()-start!=width { return Err("LEDGER_COLUMNS"); }
+            table.finish_row();
+        }
+    }
+    if d.base<=0.0 || d.hz<=0.0 || d.nodes.len()==0 { return Err("LEDGER_BASE"); }
+    Ok(d)
+}
+
+
+// Private v1 wire format shared with the NumPy and Octave adapters.
+// All scalars are little-endian binary64. Counts are bounded by bytes remaining.
+pub struct Wire<'a> {
+    pub bytes: &'a [u8],
+    pub pos: usize,
+}
+
+impl<'a> Wire<'a> {
+    pub fn number(&mut self) -> Check<f64> {
+        if self.bytes.len()-self.pos<8 { return Err("WIRE_TRUNCATED"); }
+        let mut octets=[0u8;8];
+        octets.copy_from_slice(&self.bytes[self.pos..self.pos+8]);
+        self.pos+=8;
+        let x=f64::from_le_bytes(octets);
+        if !x.is_finite() { return Err("WIRE_NONFINITE"); }
+        Ok(x)
+    }
+    pub fn size(&mut self) -> Check<usize> {
+        let value=self.number()?;
+        if value<0.0 || value>self.bytes.len() as f64 || (value as usize) as f64!=value {
+            return Err("WIRE_DIMENSION");
+        }
+        Ok(value as usize)
+    }
+    fn table(&mut self,width:usize) -> Check<Table> {
+        let n=self.size()?;
+        let m=self.size()?;
+        if (width>0 && m!=width) || (n>0 && (m==0 || n>(self.bytes.len()-self.pos)/8/m)) {
+            return Err("WIRE_SHAPE");
+        }
+        let mut t=Table{data:Vec::with_capacity(n*m),ends:Vec::with_capacity(n)};
+        for _ in 0..n {
+            for _ in 0..m { t.data.push(self.number()?); }
+            t.finish_row();
+        }
+        Ok(t)
+    }
+    pub fn end(&self) -> Check<()> {
+        if self.pos!=self.bytes.len() { return Err("WIRE_TRAILING"); }
+        Ok(())
+    }
+}
+
+pub fn packed(bytes:&[u8]) -> Check<(Tables,Meta)> {
+    let mut w=Wire{bytes,pos:0};
+    let tag=w.number()?;
+    if tag!=22001.0 && tag!=22003.0 { return Err("WIRE_LEDGER"); }
+    let d=Input{base:w.number()?,hz:w.number()?,nodes:w.table(5)?,generators:w.table(10)?,
+        loads:w.table(4)?,lines:w.table(10)?,t2:w.table(11)?,t3:w.table(19)?,
+        switches:w.table(5)?,sources:w.table(3)?,shunts:w.table(4)?};
+    w.end()?;
+    if d.base<=0.0 || d.hz<=0.0 || d.nodes.len()==0 { return Err("LEDGER_BASE"); }
+    finish(d,false,tag==22003.0)
+}
+
+pub fn matrices(bytes:&[u8]) -> Check<Tables> {
+    let mut w=Wire{bytes,pos:0};
+    if w.number()?!=22002.0 { return Err("WIRE_MPC"); }
+    let t=Tables{base:w.number()?,bus:w.table(0)?,generators:w.table(0)?,branch:w.table(0)?,cost:w.table(0)?};
+    w.end()?;
+    if t.base<=0.0 || t.bus.len()==0 { return Err("WIRE_BASE"); }
+    Ok(t)
+}

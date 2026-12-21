@@ -1,0 +1,21 @@
+(04:54:39) INFO: Current date is 2026-12-21
+(04:54:39) Computing main repo mapping: 
+(04:54:39) Loading: 
+(04:54:39) Loading: 0 packages loaded
+(04:54:39) Analyzing: target //neg_wz_2fori:volt_proved (1 packages loaded, 0 targets configured)
+(04:54:39) Analyzing: target //neg_wz_2fori:volt_proved (1 packages loaded, 0 targets configured)
+
+(04:54:40) INFO: Analyzed target //neg_wz_2fori:volt_proved (1 packages loaded, 25 targets configured).
+(04:54:41) [6 / 10] Checking the theorem of //neg_wz_2fori:volt_proved; 1s processwrapper-sandbox
+(04:54:51) [6 / 10] Checking the theorem of //neg_wz_2fori:volt_proved; 11s processwrapper-sandbox
+(04:54:59) [7 / 10] [Prepa] Checking the verdict of //neg_wz_2fori:volt_proved
+(04:55:01) [7 / 10] Checking the verdict of //neg_wz_2fori:volt_proved; 1s processwrapper-sandbox
+(04:55:07) INFO: From Checking the verdict of //neg_wz_2fori:volt_proved:
+note: `volt_proved::grid_ir::compile` is simplified only in part (simplify: the check of SSA form refused a step)
+(04:55:07) [8 / 10] [Prepa] RattlePublish neg_wz_2fori/volt_proved
+(04:55:08) INFO: Found 1 target...
+Target //neg_wz_2fori:volt_proved up-to-date:
+  bazel-bin/neg_wz_2fori/volt_proved
+(04:55:08) INFO: Elapsed time: 29.030s, Critical Path: 28.37s
+(04:55:08) INFO: 10 processes: 5 internal, 5 processwrapper-sandbox.
+(04:55:08) INFO: Build completed successfully, 10 total actions

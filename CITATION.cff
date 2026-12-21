@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Please cite the exact version and relevant upstream test cases."
+type: software
+title: "VOLT — Rattle power grid research kernel"
+authors:
+  - name: "介子九维 | JIEZIJIUWEI"
+version: "0.2.0-rc6-preview"
+repository-code: "https://github.com/xiule0108/volt"
+license: Apache-2.0

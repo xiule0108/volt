@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.probe_proved.specs use Finite
+from Rattle.probe_proved.crate.needs use mismatch-not_nan_sub-result-goal
+from RattleIeee.Float use Float, binary64, fin, inf, nan
+from RattleSep.Proofs.Ieee.Class use IsFinite, finite_no_nan, is_finite
+from RattleSep.Proofs.Ieee.Nan use sub_finite
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+finite : (x : Float) → Finite x → IsFinite x
+unfolding is_finite
+finite (fin _ _ _) _ = tt
+finite (inf _) p = grind_qf
+finite (nan _ _ _) p = grind_qf
+
+pub mismatch-not_nan_sub-result {𝓁} : mismatch-not_nan_sub-result-goal {𝓁}
+mismatch-not_nan_sub-result known =
+    sub_finite binary64 known.args.given known.args.calculated
+      (finite_no_nan known.args.given (finite known.args.given known.requires.specified))
+      (finite known.args.calculated known.requires.evaluated)

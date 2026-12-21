@@ -1,0 +1,49 @@
+(04:53:17) INFO: Checking for file changes...
+(04:53:17) INFO: Current date is 2026-12-21
+(04:53:17) Computing main repo mapping: 
+(04:53:17) Loading: 
+(04:53:17) Loading: 0 packages loaded
+(04:53:18) Analyzing: target //neg_7bgfqv3j:volt_proved (1 packages loaded, 0 targets configured)
+(04:53:18) Analyzing: target //neg_7bgfqv3j:volt_proved (1 packages loaded, 0 targets configured)
+
+(04:53:18) INFO: Analyzed target //neg_7bgfqv3j:volt_proved (1 packages loaded, 25 targets configured).
+(04:53:19) [5 / 10] Checking the theorem of //neg_7bgfqv3j:volt_proved; 0s processwrapper-sandbox ... (2 actions running)
+(04:53:20) [6 / 10] Checking the theorem of //neg_7bgfqv3j:volt_proved; 1s processwrapper-sandbox
+(04:53:30) [6 / 10] Checking the theorem of //neg_7bgfqv3j:volt_proved; 11s processwrapper-sandbox
+(04:53:39) ERROR: /work/neg_7bgfqv3j/BUILD.bazel:15:14: Checking the theorem of //neg_7bgfqv3j:volt_proved failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _binary rule target //neg_7bgfqv3j:volt_proved) 
+  (cd /root/.cache/bazel/_bazel_root/1e0bb3bee2d09d2e4ad3523530d3b40c/sandbox/processwrapper-sandbox/62/execroot/_main && \
+  exec env - \
+    GLIBC_TUNABLES='glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000' \
+  bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name volt_proved --output bazel-out/k8-fastbuild/bin/neg_7bgfqv3j/volt_proved.theorem --threads 12 --logic-hashes bazel-out/k8-fastbuild/bin/external/rattle+/bazel/logic.hashes --logic 'std=external/rattle+/antt/lib/src' --logic 'native=external/rattle+/antt/lib/native/src' --logic 'collections=external/rattle+/antt/port/collections/src' --logic 'seplogic=external/rattle+/antt/port/seplogic/src' --logic 'RattleIntegers=external/rattle+/logic/semantics/integers/src' --logic 'RattleTrees=external/rattle+/logic/semantics/trees/src' --logic 'RattleIeee=external/rattle+/logic/semantics/ieee/src' --logic 'RattleLanguage=external/rattle+/logic/semantics/language/src' --logic 'RattleTypeCheck=external/rattle+/logic/guarantees/typecheck/src' --logic 'RattleMemory=external/rattle+/logic/semantics/memory/src' --logic 'RattleDenotation=external/rattle+/logic/semantics/denotation/src' --logic 'RattleMachine=external/rattle+/logic/semantics/machine/src' --logic 'RattleGuarantees=external/rattle+/logic/guarantees/src' --logic 'RattleLinuxInputs=external/rattle+/logic/linux/inputs/src' --logic 'RattleAssembly=external/rattle+/logic/assembly/src' --logic 'RattleRoutines=external/rattle+/logic/routines/src' --logic 'RattleCallTable=external/rattle++call_table+call_table/src' --logic 'RattleLinux=external/rattle+/logic/linux/calls/src' --logic 'RattleAssertions=external/rattle+/logic/assertions/src' --logic 'RattleTriples=external/rattle+/logic/triples/src' --logic 'RattleOwnership=external/rattle+/logic/ownership/src' --logic 'RattleSpecs=external/rattle+/logic/specs/src' --logic 'RattleLinuxSignatures=external/rattle+/logic/linux/signatures/src' --logic 'RattleDescriptions=external/rattle+/logic/descriptions/src' --logic 'RattleGenerated=external/rattle+/logic/generated/src' --logic 'RattleSep=external/rattle+/logic/sep/src' --logic 'RattleTypes=external/rattle+/logic/types/src' --logic 'RattleContracts=external/rattle+/logic/contracts/src' --logic 'RattleStatements=external/rattle+/logic/statements/src' --logic 'RattleCoroutines=external/rattle+/logic/coroutines/src' --logic 'RattleTyping=external/rattle+/logic/typing/src' --logic 'RattleFutures=external/rattle+/logic/futures/src' --logic 'RattleGlue=external/rattle+/logic/glue/src' --logic 'reals=external/rattle+/antt/lib/reals/src' --logic 'RattleFloats=external/rattle+/logic/floats/src' --logic 'RattleForeign=external/rattle+/logic/foreign/src' --logic 'RattleSwapping=external/rattle+/logic/swapping/src' --logic 'text=external/rattle+/antt/lib/native-text/src' --logic 'RattleChecker=external/rattle+/logic/checker/src' --logic 'RattleLinuxDescriptors=external/rattle+/logic/linux/descriptors/src' --logic 'RattleReordering=external/rattle+/logic/reordering/src' --checked-logic bazel-out/k8-fastbuild/bin/external/rattle+/bazel/checked_logic --interface bazel-out/k8-fastbuild/bin/external/rattle+/library/core/core.rti --interface bazel-out/k8-fastbuild/bin/external/rattle+/library/std/std.rti --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/core/core.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/os/os.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/access/access.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/global/global.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/alloc/alloc.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/heap/heap.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/std/std.contracts --antt 'Invariants.antt=neg_7bgfqv3j/proofs/Invariants.antt' --antt 'Lib.antt=neg_7bgfqv3j/proofs/Lib.antt' --spec 'Lib.antt=neg_7bgfqv3j/specs/Lib.antt' --untracked neg_7bgfqv3j/src/main.rt)
+# Configuration: a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `verified-scaled` has goals that its tactic doesn't prove
+   --> neg_7bgfqv3j/src/verified.rt:246:1
+    |
+246 | pub fn scaled(x:f64, factor:f64) -> f64
+    | ^
+      this-call : ThisCall
+      args : { x : Float; factor : Float; }
+      ranges : { x : InRange (floats (plain_float binary64)) args.x; factor : InRange (floats (plain_float binary64)) args.factor; }
+      new : { result : Float; ensures : { value : ⟦result ≡ specs.f64.forget_nan_bits value⟧ where value = args.x, result = new.result; }; range : InRange (floats (float_or_nan binary64)) new.result; }
+      new-2 : { result : Float; ensures : { value : ⟦result ≡ specs.f64.forget_nan_bits value⟧ where value = args.factor, result = new-2.result; }; range : InRange (floats (float_or_nan binary64)) new-2.result; }
+      a : { result : Float; is : a.result ≡ float_add binary64 new.result new-2.result; range : InRange (floats (float_or_nan binary64)) a.result; }
+      to_bits : { result : ℕ; ensures : { value : ⟦specs.f64.forget_nan_bits (specs.f64.from_bits result) ≡ self⟧ where self = a.result, result = to_bits.result; }; range : to_bits.result < (2 ^ 64); }
+      from_bits : { result : Float; ensures : { value : ⟦result ≡ specs.f64.from_bits bits⟧ where bits = to_bits.result, result = from_bits.result; }; range : InRange (floats (plain_float binary64)) from_bits.result; }
+    goal returns, line 250 : ⟦specs.Scaled x factor result⟧ where x = args.x, factor = args.factor, result = from_bits.result
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.volt_proved.crate.needs use verified-scaled-returns-goal
+      pub verified-scaled-returns {𝓁} : verified-scaled-returns-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      verified-scaled-returns known = grind_qf
+
+found 1 error
+Target //neg_7bgfqv3j:volt_proved failed to build
+(04:53:39) INFO: Elapsed time: 22.981s, Critical Path: 20.96s
+(04:53:39) INFO: 7 processes: 5 internal, 2 processwrapper-sandbox.
+(04:53:39) ERROR: Build did NOT complete successfully

@@ -1,0 +1,4 @@
+{"client": "pandapower", "version": "3.5.6", "mode": "inspect", "buses": 6, "status": "pass"}
+{"client": "pandapower", "version": "3.5.6", "mode": "fault", "buses": 6, "status": "pass"}
+{"client": "pandapower", "version": "3.5.6", "mode": "dcopf", "buses": 6, "status": "pass"}
+{"client": "pandapower", "version": "3.5.6", "mode": "opf", "buses": 6, "status": "pass"}

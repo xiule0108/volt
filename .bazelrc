@@ -1,0 +1,10 @@
+startup --host_jvm_args=-XX:ActiveProcessorCount=6
+startup --host_jvm_args=-Xmx2304m
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+build --jobs=4
+build --show_timestamps
+build --verbose_failures
+build --color=no
+build --curses=no
+try-import %workspace%/user.bazelrc

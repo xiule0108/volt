@@ -1,0 +1,25 @@
+name: VOLT interface requalification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Read isolated bundle
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check hardware, run offline measurements and recompute
+        run: bash benchmarks/native/host.sh
+      - name: Preserve scoped measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: timing
+          path: results/
+          if-no-files-found: error
+          retention-days: 5

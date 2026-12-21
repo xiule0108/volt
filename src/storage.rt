@@ -1,0 +1,72 @@
+//! Fixed-capacity hourly storage. One initial or cyclic boundary per
+//! asset. Storage-unit-major, then chronological order inside each block.
+//! Input per asset: cyclic, initial, capacity, followed by one row per snapshot.
+//! Row: duration, eta_charge, eta_discharge, retention, charge_max,
+//! discharge_max, then (audit only) charge, discharge, end energy.
+#![dialect(Rust)]
+use crate::grid_ir::Check;
+use crate::verified::{scaled,quotient,contribution,delta};
+pub fn rows(bytes:&[u8],audit:bool)->Check<(String,u8)> {
+    use std::fmt::Write;
+    let mut data=crate::ledger::Wire{bytes,pos:0};
+    if data.number()?!=33001.0 { return Err("STORAGE_HEADER"); }
+    let assets=data.size()?;
+    let steps=data.size()?;
+    if assets==0 || steps==0 { return Err("STORAGE_SIZE"); }
+    let mut out=String::from("[");
+    let mut maximum=0.0f64;
+    for a in 0..assets {
+        let cyclic=data.size()?;
+        let initial=data.number()?;
+        let cap=data.number()?;
+        if cyclic>1 || cap<0.0 || !crate::inside(0.0,initial,cap+1e-7) { return Err("STORAGE_BOUNDARY"); }
+        let mut last=initial;
+        let mut first=0.0;
+        let mut first_decay=0.0;
+        for t in 0..steps {
+            let h=data.number()?;
+            let ec=data.number()?;
+            let ed=data.number()?;
+            let k=data.number()?;
+            let cm=data.number()?;
+            let dm=data.number()?;
+            if h<=0.0 || ec<=0.0 || ec>1.0 || ed<=0.0 || ed>1.0 || k<0.0 || k>1.0 || cm<0.0 || dm<0.0 {
+                return Err("STORAGE_PARAMETER");
+            }
+            let gain=scaled(h,ec);
+            let loss=quotient(h,ed).ok_or("STORAGE_EFFICIENCY")?;
+            let decay=if t==0 && cyclic==0 {0.0} else {k};
+            let rhs=if t==0 && cyclic==0 {initial} else {0.0};
+            if !audit {
+                if a!=0 || t!=0 { out.push(','); }
+                write!(&mut out,"[{},{},{},{}]",gain,loss,decay,rhs).unwrap();
+            } else {
+                let c=data.number()?; let d=data.number()?; let e=data.number()?;
+                if !crate::inside(-1e-7,c,cm+1e-7) || !crate::inside(-1e-7,d,dm+1e-7) || !crate::inside(-1e-7,e,cap+1e-7) {
+                    return Ok((format!("{{\"asset\":{},\"step\":{},\"error\":\"STORAGE_BOUNDS\"}}",a,t),1));
+                }
+                let start=delta(contribution(e,scaled(loss,d)),scaled(gain,c));
+                if t==0 && cyclic==1 {first=start; first_decay=decay;}
+                else {
+                    let err=delta(start,contribution(scaled(decay,last),rhs));
+                    if !crate::balanced(err,0.0,0.0,1e-7) {
+                        return Ok((format!("{{\"asset\":{},\"step\":{},\"error\":\"STORAGE_BALANCE\"}}",a,t),1));
+                    }
+                    maximum=maximum.max(err.abs());
+                }
+                last=e;
+            }
+        }
+        if audit && cyclic==1 {
+            let err=delta(first,scaled(first_decay,last));
+            if !crate::balanced(err,0.0,0.0,1e-7) {
+                return Ok((format!("{{\"asset\":{},\"step\":0,\"error\":\"STORAGE_CYCLE\"}}",a),1));
+            }
+            maximum=maximum.max(err.abs());
+        }
+    }
+    data.end()?;
+    if audit { return Ok((format!("{{\"max_mwh\":{},\"assets\":{},\"steps\":{}}}",maximum,assets,steps),0)); }
+    out.push(']');
+    Ok((out,0))
+}

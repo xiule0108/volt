@@ -1,0 +1,70 @@
+(04:52:56) INFO: Current date is 2026-12-21
+(04:52:56) Computing main repo mapping: 
+(04:52:56) Loading: 
+(04:52:56) Loading: 0 packages loaded
+(04:52:56) Analyzing: target //neg__u7qru9h:volt_proved (1 packages loaded, 0 targets configured)
+(04:52:56) Analyzing: target //neg__u7qru9h:volt_proved (1 packages loaded, 0 targets configured)
+
+(04:52:57) INFO: Analyzed target //neg__u7qru9h:volt_proved (1 packages loaded, 25 targets configured).
+(04:52:58) [6 / 10] Checking the theorem of //neg__u7qru9h:volt_proved; 1s processwrapper-sandbox
+(04:53:08) [6 / 10] Checking the theorem of //neg__u7qru9h:volt_proved; 11s processwrapper-sandbox
+(04:53:16) ERROR: /work/neg__u7qru9h/BUILD.bazel:15:14: Checking the theorem of //neg__u7qru9h:volt_proved failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _binary rule target //neg__u7qru9h:volt_proved) 
+  (cd /root/.cache/bazel/_bazel_root/1e0bb3bee2d09d2e4ad3523530d3b40c/sandbox/processwrapper-sandbox/60/execroot/_main && \
+  exec env - \
+    GLIBC_TUNABLES='glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000' \
+  bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name volt_proved --output bazel-out/k8-fastbuild/bin/neg__u7qru9h/volt_proved.theorem --threads 12 --logic-hashes bazel-out/k8-fastbuild/bin/external/rattle+/bazel/logic.hashes --logic 'std=external/rattle+/antt/lib/src' --logic 'native=external/rattle+/antt/lib/native/src' --logic 'collections=external/rattle+/antt/port/collections/src' --logic 'seplogic=external/rattle+/antt/port/seplogic/src' --logic 'RattleIntegers=external/rattle+/logic/semantics/integers/src' --logic 'RattleTrees=external/rattle+/logic/semantics/trees/src' --logic 'RattleIeee=external/rattle+/logic/semantics/ieee/src' --logic 'RattleLanguage=external/rattle+/logic/semantics/language/src' --logic 'RattleTypeCheck=external/rattle+/logic/guarantees/typecheck/src' --logic 'RattleMemory=external/rattle+/logic/semantics/memory/src' --logic 'RattleDenotation=external/rattle+/logic/semantics/denotation/src' --logic 'RattleMachine=external/rattle+/logic/semantics/machine/src' --logic 'RattleGuarantees=external/rattle+/logic/guarantees/src' --logic 'RattleLinuxInputs=external/rattle+/logic/linux/inputs/src' --logic 'RattleAssembly=external/rattle+/logic/assembly/src' --logic 'RattleRoutines=external/rattle+/logic/routines/src' --logic 'RattleCallTable=external/rattle++call_table+call_table/src' --logic 'RattleLinux=external/rattle+/logic/linux/calls/src' --logic 'RattleAssertions=external/rattle+/logic/assertions/src' --logic 'RattleTriples=external/rattle+/logic/triples/src' --logic 'RattleOwnership=external/rattle+/logic/ownership/src' --logic 'RattleSpecs=external/rattle+/logic/specs/src' --logic 'RattleLinuxSignatures=external/rattle+/logic/linux/signatures/src' --logic 'RattleDescriptions=external/rattle+/logic/descriptions/src' --logic 'RattleGenerated=external/rattle+/logic/generated/src' --logic 'RattleSep=external/rattle+/logic/sep/src' --logic 'RattleTypes=external/rattle+/logic/types/src' --logic 'RattleContracts=external/rattle+/logic/contracts/src' --logic 'RattleStatements=external/rattle+/logic/statements/src' --logic 'RattleCoroutines=external/rattle+/logic/coroutines/src' --logic 'RattleTyping=external/rattle+/logic/typing/src' --logic 'RattleFutures=external/rattle+/logic/futures/src' --logic 'RattleGlue=external/rattle+/logic/glue/src' --logic 'reals=external/rattle+/antt/lib/reals/src' --logic 'RattleFloats=external/rattle+/logic/floats/src' --logic 'RattleForeign=external/rattle+/logic/foreign/src' --logic 'RattleSwapping=external/rattle+/logic/swapping/src' --logic 'text=external/rattle+/antt/lib/native-text/src' --logic 'RattleChecker=external/rattle+/logic/checker/src' --logic 'RattleLinuxDescriptors=external/rattle+/logic/linux/descriptors/src' --logic 'RattleReordering=external/rattle+/logic/reordering/src' --checked-logic bazel-out/k8-fastbuild/bin/external/rattle+/bazel/checked_logic --interface bazel-out/k8-fastbuild/bin/external/rattle+/library/core/core.rti --interface bazel-out/k8-fastbuild/bin/external/rattle+/library/std/std.rti --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/core/core.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/os/os.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/access/access.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/global/global.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/alloc/alloc.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/heap/heap.contracts --contracts bazel-out/k8-fastbuild/bin/external/rattle+/library/std/std.contracts --antt 'Invariants.antt=neg__u7qru9h/proofs/Invariants.antt' --antt 'Lib.antt=neg__u7qru9h/proofs/Lib.antt' --spec 'Lib.antt=neg__u7qru9h/specs/Lib.antt' --untracked neg__u7qru9h/src/main.rt)
+# Configuration: a7a71fd16b14112464272f754633480c74c664f2488224c592ebf2dfc7a06b18
+# Execution platform: @@platforms//host:host
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `verified-row_order` has goals that its tactic doesn't prove
+   --> neg__u7qru9h/src/verified.rt:271:1
+    |
+271 | pub fn row_order(rows:&[usize],count:usize) -> bool
+    | ^
+    given loop-x : verified-row_order-loop-x → Type κ
+      -- verified-row_order-loop-x is { this-call : ThisCall; args : { rows : slice-RefSlice-Value ℕ; count : ℕ; }; rows : slice-RefSlice-Value ℕ; count : ℕ; next : ℕ; next-initial : ℕ; x-iterator : slice-iter-Iter-Value ℕ; x-iterator-initial : slice-iter-Iter-Value ℕ; target : Target; }
+      this-call : ThisCall
+      args : { rows : slice-RefSlice-Value ℕ; count : ℕ; }
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { rows-length : (2 * (length args.rows.now)) < (address_space target); rows-items : EachItem ℕ (λ item. item < (address_space target)) args.rows.now; count : args.count < (address_space target); }
+      len : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = args.rows, result = len.result; }; range : len.result < (address_space target); }
+      if-len-count : { is : ¬ (len.result ≡ args.count); }
+      -- no longer known: if-len-count
+      if-len-count : { is : len.result ≡ args.count; }
+      into_iter : { result : slice-iter-Iter-Value ℕ; ensures : { value : ⟦into_iter_gives self result⟧ where self = args.rows, result = into_iter.result; }; }
+      loop-x : { next : ℕ; x-iterator : slice-iter-Iter-Value ℕ; is-finite : ((slice-iter-impl-Iterator-for-Iter-a-T-members ℕ).remaining.at_most loop-x.x-iterator) < endless; invariant : verified-row_order.loop-x { this-call = this-call; args = args; rows = args.rows; count = args.count; next = loop-x.next; x-iterator = loop-x.x-iterator; next-initial = 0; x-iterator-initial = into_iter.result; target = target; }; }
+      ranges-loop-x : { next : loop-x.next < (address_space target); }
+      borrow-next : { new : slice-iter-Iter-Value ℕ; }
+      next : { result : option-Option-Value (RefValue ℕ); ensures : { value : ⟦next_gives self.old result self.new⟧ where self = { old = loop-x.x-iterator; new = borrow-next.new; }, result = next.result; }; range-variants : { Some : (this-field-0 : RefValue ℕ) → (next.result ≡ option-Option-make-Some (RefValue ℕ) this-field-0) → this-field-0.now < (address_space target); }; }
+      in-Some : { field-0 : RefValue ℕ; is : next.result ≡ option-Option-make-Some (RefValue ℕ) in-Some.field-0; }
+      ranges-x : { x : in-Some.field-0.now < (address_space target); }
+      after-if-x-next-2 : { branch :
+      | inl way
+        if-x-next : { is : ¬ (in-Some.field-0.now ≡ loop-x.next); }
+      | inr way
+        if-x-next : { is : in-Some.field-0.now ≡ loop-x.next; }
+        if-next-count : { is : args.count ≤ loop-x.next; }
+      }
+      drop-x-iterator : ⟦dropped self⟧ where self = borrow-next.new
+      -- no longer known: after-if-x-next-2, drop-x-iterator
+      if-x-next : { is : in-Some.field-0.now ≡ loop-x.next; }
+      if-next-count : { is : loop-x.next < args.count; }
+      next-2 : { result : ℕ; is : next-2.result ≡ loop-x.next + 0; range : next-2.result < (address_space target); }
+    goal loop-x-preserved, line 276 : verified-row_order.loop-x { this-call = this-call; args = args; rows = args.rows; count = args.count; next = next-2.result; x-iterator = borrow-next.new; next-initial = 0; x-iterator-initial = into_iter.result; target = target; }
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.volt_proved.crate.needs use verified-row_order-loop-x-preserved-goal
+      pub verified-row_order-loop-x-preserved {𝓁} : verified-row_order-loop-x-preserved-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      verified-row_order-loop-x-preserved known = grind_qf
+
+found 1 error
+Target //neg__u7qru9h:volt_proved failed to build
+(04:53:16) INFO: Elapsed time: 20.062s, Critical Path: 19.44s
+(04:53:16) INFO: 7 processes: 5 internal, 2 processwrapper-sandbox.
+(04:53:16) ERROR: Build did NOT complete successfully

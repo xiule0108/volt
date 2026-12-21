@@ -1,0 +1,14 @@
+{"test": "zero_diagonal_pivot", "status": "VERIFIED_SAFE", "bus": null, "issues": [], "repivots": 4}
+{"test": "warm_start", "status": "VERIFIED_SAFE", "bus": null, "issues": [], "repivots": 0}
+{"test": "low_root", "status": "VERIFIED_CONVERGED", "bus": null, "issues": [["THERMAL_MVA", 1], ["LOW_VOLTAGE", 200]], "repivots": 0}
+{"test": "tampered_vm", "status": "RESIDUAL_FAILURE", "bus": 200, "issues": [], "repivots": 0}
+{"test": "global_angle_rotated", "status": "RESIDUAL_FAILURE", "bus": 7, "issues": [], "repivots": 0}
+{"test": "iteration_limit", "status": "ITERATION_LIMIT", "bus": 200, "issues": [], "repivots": 0}
+{"test": "sending_end_thermal", "status": "VERIFIED_CONVERGED", "bus": null, "issues": [["THERMAL_MVA", 1]], "repivots": 0}
+{"test": "receiving_end_thermal", "status": "VERIFIED_CONVERGED", "bus": null, "issues": [["THERMAL_MVA", 1]], "repivots": 0}
+{"test": "unrated", "status": "VERIFIED_CONVERGED", "bus": null, "issues": [], "repivots": 0}
+{"test": "disconnected", "status": "ISLAND", "bus": 200, "issues": [], "repivots": 0}
+{"test": "cancelled_admittance", "status": "SINGULAR_JACOBIAN", "bus": 200, "issues": [], "repivots": 1}
+{"test": "voltage_closed_interval", "status": "VERIFIED_SAFE", "bus": null, "issues": [], "repivots": 0}
+{"test": "strict_tolerance", "status": "RESIDUAL_FAILURE", "bus": 200, "issues": [], "repivots": 0}
+{"test": "ignored_q_limits", "status": "RESIDUAL_FAILURE", "bus": 103, "issues": [["Q_MIN_MVAR", 19], ["Q_MIN_MVAR", 32], ["Q_MIN_MVAR", 34], ["Q_MIN_MVAR", 92], ["Q_MAX_MVAR", 103], ["Q_MIN_MVAR", 105]], "repivots": 0}

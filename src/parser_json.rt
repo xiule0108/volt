@@ -1,0 +1,281 @@
+//! Compact interchange: MATPOWER keys with arrays of numeric rows. Strings
+//! and numbers are borrowed directly from the UTF-8 buffer. No expression
+//! evaluation, general object construction or recursive descent on user data.
+#![dialect(Rust)]
+use crate::grid_ir::{Check, Table, Tables};
+use crate::parser_matpower::number;
+
+pub struct Cursor<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Cursor {
+            text,
+            at: 0,
+        }
+    }
+
+    fn byte(&self) -> u8 {
+        self.text.as_bytes().get(self.at).copied().unwrap_or(0)
+    }
+
+    fn skip(&mut self) {
+        while matches!(self.byte(), b' ' | b'\n' | b'\t' | b'\r') {
+            self.at += 1;
+        }
+    }
+
+    pub fn end(&mut self) -> Check<()> {
+        self.skip();
+        if self.at == self.text.len() {
+            Ok(())
+        } else {
+            Err("TRAILING_INPUT")
+        }
+    }
+
+    pub fn consume(&mut self, byte: u8) -> bool {
+        self.skip();
+        if self.byte() == byte {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn expect(&mut self, byte: u8) -> Check<()> {
+        if self.consume(byte) {
+            Ok(())
+        } else {
+            Err("JSON_SYNTAX")
+        }
+    }
+
+    pub fn key(&mut self) -> Check<&'a str> {
+        self.expect(b'"')?;
+        let start = self.at;
+        loop {
+            let c = self.byte();
+            if c == b'"' {
+                let value = &self.text[start..self.at];
+                self.at += 1;
+                return Ok(value);
+            }
+            if c < 32 || c == b'\\' || c > 126 {
+                return Err("JSON_ASCII_STRING");
+            }
+            self.at += 1;
+        }
+    }
+
+    fn digits(&mut self) -> Check<()> {
+        let first = self.at;
+        while self.byte().is_ascii_digit() {
+            self.at += 1;
+        }
+        if self.at == first {
+            Err("JSON_DIGITS")
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn numeric(&mut self) -> Check<f64> {
+        self.skip();
+        let start = self.at;
+        if self.byte() == b'-' {
+            self.at += 1;
+        }
+        if self.byte() == b'0' {
+            self.at += 1;
+        } else {
+            self.digits()?;
+        }
+        if self.byte() == b'.' {
+            self.at += 1;
+            self.digits()?;
+        }
+        if matches!(self.byte(), b'e' | b'E') {
+            self.at += 1;
+            if matches!(self.byte(), b'+' | b'-') {
+                self.at += 1;
+            }
+            self.digits()?;
+        }
+        number(&self.text[start..self.at])
+    }
+
+    fn literal(&mut self, s: &str) -> Check<()> {
+        self.skip();
+        if !self.text[self.at..].starts_with(s) {
+            return Err("JSON_LITERAL");
+        }
+        self.at += s.len();
+        Ok(())
+    }
+
+    pub fn matrix(&mut self, ports: bool) -> Check<Table> {
+        let mut t = Table::default();
+        self.expect(b'[')?;
+        if !self.consume(b']') {
+            loop {
+                self.expect(b'[')?;
+                let start = t.data.len();
+                loop {
+                    self.skip();
+                    let col = t.data.len() - start;
+                    let x = if ports && (col == 3 || col == 4) && self.byte() == b'n' {
+                        self.literal("null")?;
+                        if col == 3 {
+                            f64::INFINITY
+                        } else {
+                            f64::NEG_INFINITY
+                        }
+                    } else {
+                        self.numeric()?
+                    };
+                    t.data.push(x);
+                    if self.consume(b']') {
+                        break;
+                    }
+                    self.expect(b',')?;
+                }
+                t.finish_row();
+                if self.consume(b']') {
+                    break;
+                }
+                self.expect(b',')?;
+            }
+        }
+        Ok(t)
+    }
+
+    // Accept ancillary solve metadata but never use a status or a claimed
+    // residual as evidence about the voltage phasors. Bound nesting explicitly.
+    fn discard(&mut self, budget: usize) -> Check<()> {
+        if budget == 0 {
+            return Err("JSON_NESTING");
+        }
+        self.skip();
+        match self.byte() {
+            b'[' | b'{' => {
+                let object = self.byte() == b'{';
+                let close = if object {
+                    b'}'
+                } else {
+                    b']'
+                };
+                self.at += 1;
+                if !self.consume(close) {
+                    loop {
+                        if object {
+                            self.key()?;
+                            self.expect(b':')?;
+                        }
+                        self.discard(budget - 1)?;
+                        if self.consume(close) {
+                            break;
+                        }
+                        self.expect(b',')?;
+                    }
+                }
+            }
+            b'"' => {
+                self.key()?;
+            }
+            b't' => self.literal("true")?,
+            b'f' => self.literal("false")?,
+            b'n' => self.literal("null")?,
+            _ => {
+                self.numeric()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn voltage(text: &str) -> Check<Table> {
+    let mut c = Cursor::new(text);
+    let mut result = None;
+    c.expect(b'{')?;
+    loop {
+        let key = c.key()?;
+        c.expect(b':')?;
+        if key == "voltage" {
+            if result.is_some() {
+                return Err("DUPLICATE_VOLTAGE");
+            }
+            result = Some(c.matrix(false)?);
+        } else {
+            c.discard(12)?;
+        }
+        if c.consume(b'}') {
+            break;
+        }
+        c.expect(b',')?;
+    }
+    c.end()?;
+    result.ok_or("MISSING_VOLTAGE")
+}
+
+pub fn parse(text: &str) -> Check<Tables> {
+    let mut data = Tables::default();
+    let mut c = Cursor::new(text);
+    let mut mask = 0u32;
+    c.expect(b'{')?;
+    loop {
+        let key = c.key()?;
+        c.expect(b':')?;
+        let bit = match key {
+            "baseMVA" => {
+                data.base = c.numeric()?;
+                1
+            }
+            "bus" => {
+                data.bus = c.matrix(false)?;
+                2
+            }
+            "gen" => {
+                data.generators = c.matrix(true)?;
+                4
+            }
+            "branch" => {
+                data.branch = c.matrix(false)?;
+                8
+            }
+            "gencost" => {
+                data.cost = c.matrix(false)?;
+                16
+            }
+            "version" => {
+                c.skip();
+                if c.byte() == b'"' {
+                    if c.key()? != "2" {
+                        return Err("JSON_VERSION");
+                    }
+                } else if c.numeric()? != 2.0 {
+                    return Err("JSON_VERSION");
+                }
+                32
+            }
+            _ => return Err("JSON_FIELD"),
+        };
+        if mask & bit != 0 {
+            return Err("DUPLICATE_KEY");
+        }
+        mask |= bit;
+        if c.consume(b'}') {
+            break;
+        }
+        c.expect(b',')?;
+    }
+    c.end()?;
+    if mask & 15 != 15 {
+        return Err("MISSING_TABLE");
+    }
+    Ok(data)
+}

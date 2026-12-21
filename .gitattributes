@@ -1,0 +1,5 @@
+# Keep all checksummed files byte-exact across checkout platforms.
+* -text
+# Retain verbatim Bazel progress lines in the recorded build logs.
+evidence/**/*.log whitespace=-trailing-space
+notices/** whitespace=-trailing-space,-space-before-tab

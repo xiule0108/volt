@@ -1,0 +1,295 @@
+//! Plain Rattle inner kernels. A private ghost field ties all addresses to
+//! the exact extents checked once during the symbolic phase. Indexing in
+//! the loops below is justified by the invariants in proofs/Invariants.antt.
+
+use core::num::MaybeNan;
+ghost { from native.List use set, get_or };
+
+#[total]
+fn valid(steps: &[[usize; 3]], nx: usize, ny: usize, nz: usize) -> bool
+    ensures { result ≡ true → specs.Steps nx ny nz steps.now }
+{
+    for s in steps {
+        if s[0] >= nx || s[1] >= ny || s[2] >= nz {
+            return false;
+        }
+    }
+    true
+}
+
+/// A linear schedule of accumulator operations. All indices are zero-based.
+/// Repeated destinations are legal. Their updates run in schedule order.
+#[derive(Drop)]
+pub struct Schedule {
+    steps: Vec<[usize; 3]>,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    ghost checked: { specs.Steps nx ny nz steps },
+}
+
+impl Schedule {
+    #[total]
+    pub fn make(steps: Vec<[usize; 3]>, nx: usize, ny: usize, nz: usize) -> Option<Self> {
+        if !valid(&steps, nx, ny, nz) {
+            return None;
+        }
+        Some(Self { steps, nx, ny, nz })
+    }
+
+    /// Each step reads a stored -L and U and writes one Schur complement
+    /// entry. Check the workspace once before entering the loop.
+    #[total]
+    pub fn eliminate(&self, a: &mut [f64]) -> bool {
+        if self.nx != a.len() || self.ny != a.len() || self.nz != a.len() {
+            return false;
+        }
+        eliminate_steps(&self.steps, a);
+        true
+    }
+
+    /// Subtract A*x from a copy of the unmodified right hand side.
+    #[total]
+    pub fn residual(&self, values: &[f64], x: &[f64], b: &mut [f64]) -> bool {
+        if self.nx != values.len() || self.ny != x.len() || self.nz != b.len() {
+            return false;
+        }
+        product_steps(&self.steps, values, x, b);
+        true
+    }
+}
+
+#[total]
+fn eliminate_steps(steps: &[[usize; 3]], a: &mut [f64])
+    requires { specs.Steps (length a.old) (length a.old) (length a.old) steps.now }
+    ensures { length a.new ≡ length a.old }
+{
+    for s in steps {
+        let lower = a[s[0]];
+        let upper = a[s[1]];
+        update(a, s[2], lower, upper);
+    }
+}
+
+#[total]
+fn product_steps(steps: &[[usize; 3]], values: &[f64], x: &[f64], b: &mut [f64])
+    requires { specs.Steps (length values.now) (length x.now) (length b.old) steps.now }
+    ensures { length b.new ≡ length b.old }
+{
+    for s in steps {
+        let value = values[s[0]];
+        let scalar = -x[s[1]];
+        update(b, s[2], scalar, value);
+    }
+}
+
+/// The predicate covers each row, independently of the summarised maxima.
+#[total]
+pub fn balance_rows(rows: &[[f64; 3]], tol: f64) -> bool
+    ensures { result ≡ true → specs.EveryBalance tol rows.now }
+{
+    for r in rows {
+        if !crate::balanced(r[0], r[1], r[2], tol) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Thermal rows hold two terminal magnitudes and RATE_A. Bus rows hold
+/// [lower, observed, upper], in voltage or reactive-injection units.
+#[total]
+fn limits(rows: &[[f64; 3]], heat: bool) -> bool
+    ensures { result ≡ true → specs.EveryBox heat rows.now }
+{
+    for r in rows {
+        if heat {
+            if !crate::thermal(r[0], r[1], r[2]) { return false; }
+        } else {
+            if !crate::inside(r[0], r[1], r[2]) { return false; }
+        }
+    }
+    true
+}
+
+/// Status 0 is unbalanced, 1 is converged, and 2 also satisfies the
+/// supplied intervals and both ends of every covered line. Missing ratings
+/// reduce the number of thermal rows, which excludes status 2.
+#[total]
+pub fn adjudicate(buses: usize, active: usize, tol: f64, errors: &[[f64; 3]],
+                  bounds: &[[f64; 3]], lines: &[[f64; 3]]) -> u8
+    ensures { specs.Decision buses active tol errors.now bounds.now lines.now result }
+{
+    if errors.len() != buses || !balance_rows(errors, tol) {
+        return 0;
+    }
+    if bounds.len() < buses || lines.len() != active {
+        return 1;
+    }
+    if !limits(bounds, false) || !limits(lines, true) {
+        return 1;
+    }
+    2
+}
+
+/// Return an IEEE division result only after checking both operand classes,
+/// the denominator and the rounded result. This also detects underflow to
+/// a zero pivot at the next reciprocal, independently of its sign bit.
+#[total]
+#[inline(always)]
+pub fn quotient(n: f64, d: f64) -> Option<f64>
+    ensures { (q : specs.Real64) → result ≡ Some q → specs.Ratio n d q }
+{
+    if !crate::denominator(d) || !n.is_finite() {
+        return None;
+    }
+    let quotient = MaybeNan::new(n) / MaybeNan::new(d);
+    let answer = f64::from_bits(quotient.to_bits());
+    if !answer.is_finite() {
+        return None;
+    }
+    Some(answer)
+}
+
+/// Active and reactive parts of V conj(I), with a separate rounding of
+/// each product. Inputs may have any IEEE bit patterns. The consumer checks
+/// finiteness before committing a decision.
+#[total]
+#[inline(always)]
+pub fn active(vr: f64, vi: f64, ir: f64, ii: f64) -> f64
+    ensures { specs.Active vr vi ir ii result }
+{
+    let p = MaybeNan::new(vr) * MaybeNan::new(ir);
+    let q = MaybeNan::new(vi) * MaybeNan::new(ii);
+    f64::from_bits((p + q).to_bits())
+}
+
+#[total]
+#[inline(always)]
+pub fn reactive(vr: f64, vi: f64, ir: f64, ii: f64) -> f64
+    ensures { specs.Reactive vr vi ir ii result }
+{
+    let p = MaybeNan::new(vi) * MaybeNan::new(ir);
+    let q = MaybeNan::new(vr) * MaybeNan::new(ii);
+    f64::from_bits((p - q).to_bits())
+}
+
+#[total]
+#[inline(always)]
+pub fn delta(specified: f64, computed: f64) -> f64
+    ensures { specs.Delta specified computed result }
+{
+    let difference = MaybeNan::new(specified) - MaybeNan::new(computed);
+    f64::from_bits(difference.to_bits())
+}
+
+/// One ordered elimination or matrix-vector update. Its postcondition fixes
+/// the write address, the rest of the vector and the rounded new entry.
+#[total]
+#[inline(always)]
+fn update(a: &mut [f64], k: usize, x: f64, y: f64) -> f64
+    requires { k < length a.old }
+    ensures writes { a.new ≡ set a.old k result }
+    ensures value { specs.Fma x y (get_or a.old k specs.origin) result }
+{
+    let next = crate::accumulate(x, y, a[k]);
+    a[k] = next;
+    next
+}
+
+#[total]
+pub fn accurate(residual: &[f64], limit: f64) -> bool
+    ensures { result ≡ true → specs.Small limit residual.now }
+{
+    for &r in residual {
+        if !r.is_finite() || !(r.abs() <= limit) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Bind the three endpoint arrays and the slack witness to one bus count.
+/// Separate lengths avoid relying on any implicit array-shape convention.
+#[total]
+pub fn topology(
+    kinds: &[u8],
+    slack: usize,
+    n: usize,
+    branches: usize,
+    from: &[usize],
+    to: &[usize],
+    ports: &[usize],
+) -> bool
+    ensures {
+        result ≡ true →
+        (length kinds.now ≡ n)
+        × specs.Slack kinds.now slack
+        × (length from.now ≡ branches)
+        × (length to.now ≡ branches)
+        × specs.Below n from.now
+        × specs.Below n to.now
+        × specs.Below n ports.now
+    }
+{
+    if kinds.len() != n || from.len() != branches || to.len() != branches {
+        return false;
+    }
+    crate::valid_slack(kinds, slack)
+        && crate::bounded(from, n)
+        && crate::bounded(to, n)
+        && crate::bounded(ports, n)
+}
+
+#[total]
+#[inline(always)]
+pub fn scaled(x:f64, factor:f64) -> f64
+    ensures { specs.Scaled x factor result }
+{
+    let a=MaybeNan::new(x)*MaybeNan::new(factor);
+    f64::from_bits(a.to_bits())
+}
+
+#[total]
+#[inline(always)]
+pub fn contribution(x:f64, y:f64) -> f64
+    ensures { specs.Contribution x y result }
+{
+    let a=MaybeNan::new(x)+MaybeNan::new(y);
+    f64::from_bits(a.to_bits())
+}
+
+#[total]
+pub fn interior_pair(s:f64,z:f64) -> bool
+    ensures { result ≡ true ↔ specs.InteriorPair s z }
+{
+    s.is_finite() && z.is_finite() && 0.0<s && 0.0<z
+}
+
+// A successful check covers exactly 0..count, in order, once each.
+#[total]
+pub fn row_order(rows:&[usize],count:usize) -> bool
+    ensures { result ≡ true → (length rows.now ≡ count) × specs.SuccessorRows 0 rows.now }
+{
+    if rows.len()!=count { return false; }
+    let mut next=0;
+    for &x in rows {
+        if x!=next || next>=count { return false; }
+        next+=1;
+    }
+    true
+}
+
+// Read both ends from the same compiled grid, so the specification also
+// constrains which column is read. No caller supplies a pair of slices.
+#[total]
+#[inline(always)]
+pub fn terminals(g:&crate::grid_ir::VerifiedGridIR,k:usize) -> Option<(usize,usize)>
+    ensures order { (p : _) → result ≡ Some p → specs.Terminals g.now.lines.from g.now.lines.to k (length g.now.buses.id) p.0 p.1 }
+    ensures complete { (p : _) → specs.Terminals g.now.lines.from g.now.lines.to k (length g.now.buses.id) p.0 p.1 → result ≡ Some p }
+{
+    if k>=g.lines.from.len() || k>=g.lines.to.len() { return None; }
+    let i=g.lines.from[k]; let j=g.lines.to[k];
+    if i>=g.buses.id.len() || j>=g.buses.id.len() { return None; }
+    Some((i,j))
+}

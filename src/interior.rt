@@ -1,0 +1,153 @@
+//! Primal-dual interior point system. Residuals refer to the original
+//! constraints before any diagonal regularization of the Newton step.
+#![dialect(Rust)]
+use crate::grid_ir::Check;
+use crate::sparse_csc::SymbolicFactor;
+use crate::sparse_lu::NumericLU;
+
+#[derive(Default)]
+pub struct Row {
+    pub value: f64,
+    pub grad: Vec<(usize,f64)>,
+}
+impl Row {
+    pub fn term(&mut self, k:usize, d:f64) { self.grad.push((k,d)); }
+
+    fn dot(&self,x:&[f64]) -> f64 {
+        let mut a=0.0;
+        for &(i,v) in &self.grad { a+=v*x[i]; }
+        a
+    }
+}
+
+pub struct Model {
+    pub eq: Vec<Row>,
+    pub le: Vec<Row>,
+    pub hess: Vec<(usize,usize,f64)>,
+    pub grad: Vec<f64>,
+}
+
+impl Model {
+    pub fn new(n: usize,nb: usize) -> Self {
+        let mut eq=Vec::new();
+        for _ in 0..nb { eq.push(Row::default()); }
+        Self{eq,le:Vec::new(),hess:Vec::new(),grad:vec![0.0;n]}
+    }
+
+    // Fixed variables are equalities, never two opposing strict barriers.
+    pub fn bounds(&mut self,i:usize,x:f64,lo:f64,hi:f64) {
+        if lo==hi {
+            self.eq.push(Row{value:x-lo,grad:vec![(i,1.0)]});
+        } else {
+            if lo.is_finite() { self.le.push(Row{value:lo-x,grad:vec![(i,-1.0)]}); }
+            if hi.is_finite() { self.le.push(Row{value:x-hi,grad:vec![(i,1.0)]}); }
+        }
+    }
+}
+
+pub struct State {
+    pub x: Vec<f64>, pub y: Vec<f64>, pub z: Vec<f64>, pub s: Vec<f64>,
+    pub primal: f64, pub dual: f64, pub comp: f64,
+}
+
+fn peak(a:f64,x:f64) -> Check<f64> {
+    if !x.is_finite() { return Err("NONFINITE_OPF"); }
+    Ok(a.max(x.abs()))
+}
+
+impl State {
+    pub fn start(x:Vec<f64>,m:&Model,center:bool) -> Self {
+        let mut s=Vec::new(); let mut z=Vec::new();
+        for row in &m.le {
+            let v=(-row.value).max(if center {1.0} else {0.05});
+            s.push(v); z.push(if center {1.0} else {0.1/v});
+        }
+        State{x,y:vec![0.0;m.eq.len()],s,z,primal:0.0,dual:0.0,comp:0.0}
+    }
+
+    pub fn advance(&mut self, mut m: Model, center:bool, iteration:usize, cache:&mut Option<(SymbolicFactor,NumericLU)>) -> Check<bool> {
+        let n=self.x.len();
+        let dim=n+m.eq.len();
+        let mut rhs=vec![0.0;dim];
+        self.primal=0.0; self.dual=0.0; self.comp=0.0;
+        for (k,row) in m.eq.iter().enumerate() {
+            self.primal=peak(self.primal,row.value)?;
+            rhs[n+k]=-row.value;
+            for &(i,v) in &row.grad {
+                m.grad[i]+=v*self.y[k];
+                m.hess.push((n+k,i,v)); m.hess.push((i,n+k,v));
+            }
+        }
+        let mut gap=0.0;
+        for (k,row) in m.le.iter().enumerate() {
+            let s=self.s[k]; let z=self.z[k];
+            if !crate::verified::interior_pair(s,z) { return Err("OPF_INTERIOR"); }
+            self.primal=peak(self.primal,row.value+s)?;
+            self.comp=peak(self.comp,crate::verified::scaled(s,z))?;
+            gap+=s*z;
+            for &(i,v) in &row.grad { m.grad[i]+=v*z; }
+        }
+        for i in 0..n {
+            self.dual=peak(self.dual,m.grad[i])?;
+            rhs[i]=-m.grad[i];
+        }
+        if crate::dispatch_residuals(self.primal,self.dual,self.comp,1e-10) { return Ok(true); }
+        let target=if center && iteration==0 {1.0} else {
+            (if center {0.1} else {0.075})*gap/(self.s.len().max(1) as f64)
+        };
+        let mut constant=Vec::new();
+        for (k,row) in m.le.iter().enumerate() {
+            let w=self.z[k]/self.s[k];
+            let r=(target+self.z[k]*row.value)/self.s[k];
+            constant.push(r);
+            for &(i,u) in &row.grad {
+                rhs[i]-=u*r;
+                for &(j,v) in &row.grad { m.hess.push((i,j,u*w*v)); }
+            }
+        }
+        // Regularization is present in the direction only, never in the
+        // cost, prices, feasibility or the final stationarity residuals.
+        for k in 0..dim { m.hess.push((k,k,if k<n {1e-7} else {-1e-5})); }
+        if cache.is_none() {
+            let symbol=SymbolicFactor::kkt(dim,&m.hess)?;
+            let lu=NumericLU::new(&symbol.pattern);
+            *cache=Some((symbol,lu));
+        }
+        let (sym,lu)=cache.as_mut().ok_or("OPF_PATTERN")?;
+        lu.reset();
+        let p=&sym.angle;
+        for (idx,&(i,j,v)) in m.hess.iter().enumerate() {
+            let k=if idx<lu.entries.len() && crate::same_coordinate(lu.entries[idx].0,lu.entries[idx].1,i,j) {
+                lu.entries[idx].2
+            } else {
+                let slot=sym.pattern.position(p[i],p[j])?;
+                if idx==lu.entries.len() { lu.entries.push((i,j,slot)); }
+                else { lu.entries[idx]=(i,j,slot); }
+                slot
+            };
+            lu.a[k]+=v;
+        }
+        for k in 0..dim { lu.rhs[p[k]]=rhs[k]; }
+        lu.solve_market(sym).map_err(|_| "OPF_SINGULAR")?;
+        let mut dx=vec![0.0;dim];
+        for k in 0..dim { dx[k]=lu.solution[p[k]]; }
+        let mut ap=1.0f64; let mut ad=1.0f64;
+        let mut step=Vec::new();
+        for (k,row) in m.le.iter().enumerate() {
+            let v=row.dot(&dx);
+            let ds=-row.value-self.s[k]-v;
+            let dz=constant[k]+v*self.z[k]/self.s[k];
+            if ds<0.0 { ap=ap.min(-0.995*self.s[k]/ds); }
+            if dz<0.0 { ad=ad.min(-0.995*self.z[k]/dz); }
+            step.push((ds,dz));
+        }
+        if ap<1e-13 || ad<1e-13 { return Err("OPF_STALLED"); }
+        for i in 0..n { self.x[i]+=ap*dx[i]; }
+        for i in 0..self.y.len() { self.y[i]+=ad*dx[n+i]; }
+        for (k,&(ds,dz)) in step.iter().enumerate() {
+            self.s[k]+=ap*ds;
+            self.z[k]+=ad*dz;
+        }
+        Ok(false)
+    }
+}

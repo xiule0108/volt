@@ -1,0 +1,6 @@
+{"case": "case118", "mode": "n1", "threads": 4, "count": 186, "symbolic_builds": 1, "jacobian_order": 181, "factor_nnz": 1349, "tree_roots": 1, "converged": 177, "safe": 0, "islands": 9, "failed": 0, "warm_starts": 0, "iterations": 708}
+{"case": "case300", "mode": "n1", "threads": 4, "count": 411, "symbolic_builds": 1, "jacobian_order": 530, "factor_nnz": 5530, "tree_roots": 1, "converged": 306, "safe": 0, "islands": 89, "failed": 16, "warm_starts": 0, "iterations": 2011}
+{"case": "case1354pegase", "mode": "n1", "threads": 4, "count": 1991, "symbolic_builds": 1, "jacobian_order": 2447, "factor_nnz": 22009, "tree_roots": 1, "converged": 1428, "safe": 0, "islands": 561, "failed": 2, "warm_starts": 0, "iterations": 7201}
+{"parallel_outages": 2, "offline_excluded": 1, "invalid_sets": 5}
+{"formats": 3, "series_steps": 5, "per_bus_checks": 1180, "invalid_profiles": 3, "symbolic_builds": 1}
+{"mode": "timeseries", "threads": 1, "count": 8760, "symbolic_builds": 1, "jacobian_order": 181, "factor_nnz": 1349, "tree_roots": 1, "converged": 8760, "safe": 0, "islands": 0, "failed": 0, "warm_starts": 8759, "iterations": 17626}

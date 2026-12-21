@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+alias(name = "probe", actual = "//probe:probe")
+alias(name = "probe_proved", actual = "//probe:probe_proved")
+
+rattle_binary(
+    name = "volt",
+    srcs = glob(["src/**/*.rt"]),
+    o3 = True,
+    proved = False,
+    whole_program = True,
+    deps = ["@rattle//library/std"],
+)
+
+rattle_binary(
+    name = "volt_proved",
+    proved = True,
+    srcs = glob(["src/**/*.rt"]),
+    o3 = True,
+    deps = ["@rattle//library/std"],
+)

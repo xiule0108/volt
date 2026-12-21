@@ -1,0 +1,7 @@
+module(name = "volt", version = "0.1.0")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = ".vendor_refs/rattle/rattle",
+)

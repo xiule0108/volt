@@ -1,0 +1,11 @@
+**
+!docker/Dockerfile.dev
+!docker/requirements.lock
+!out/downloads/bazelisk
+!out/downloads/bazel-9.3.1
+!out/downloads/rattle
+!out/downloads/notices
+!out/downloads/notices/**
+!out/downloads/BUILD-INFO.txt
+!out/wheels
+!out/wheels/*.whl

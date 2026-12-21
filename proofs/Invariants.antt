@@ -1,0 +1,56 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.volt_proved.crate.given use bounded-given, ordered-given,
+    verified-valid-given, verified-eliminate_steps-given, verified-product_steps-given, verified-balance_rows-given, verified-limits-given, verified-accurate-given, verified-row_order-given
+from Rattle.volt_proved.specs use Below, Ordered, Steps, EveryBalance, EveryBox, Small, SuccessorRows
+from RattleGenerated.Prelude use length, ◌≡◌
+
+-- Every checked prefix permits reconstructing the property of the full slice.
+abbrev pub bounded {𝓁} : bounded-given {𝓁, _}
+bounded = record {
+  loop-x = λ now. Below now.n now.x-iterator → Below now.n now.indices.now;
+}
+
+abbrev pub ordered {𝓁} : ordered-given {𝓁, _}
+ordered = record {
+  loop-x = λ now. Ordered now.previous now.x-iterator → Ordered 0 now.ptr.now;
+}
+
+abbrev pub verified-valid {𝓁} : verified-valid-given {𝓁, _}
+verified-valid = record {
+  loop-s = λ now. Steps now.nx now.ny now.nz now.s-iterator →
+      Steps now.nx now.ny now.nz now.steps.now;
+}
+
+abbrev pub verified-eliminate_steps {𝓁} : verified-eliminate_steps-given {𝓁, _}
+verified-eliminate_steps = record {
+  loop-s = λ now. (length now.a.old ≡ length now.args.a.old)
+    × Steps (length now.a.old) (length now.a.old) (length now.a.old) now.s-iterator;
+}
+
+abbrev pub verified-product_steps {𝓁} : verified-product_steps-given {𝓁, _}
+verified-product_steps = record {
+  loop-s = λ now. (length now.b.old ≡ length now.args.b.old)
+    × Steps (length now.values.now) (length now.x.now) (length now.b.old) now.s-iterator;
+}
+
+abbrev pub verified-balance_rows {𝓁} : verified-balance_rows-given {𝓁, _}
+verified-balance_rows = record {
+  loop-r = λ now. EveryBalance now.tol now.r-iterator → EveryBalance now.tol now.rows.now;
+}
+
+abbrev pub verified-limits {𝓁} : verified-limits-given {𝓁, _}
+verified-limits = record {
+  loop-r = λ now. EveryBox now.heat now.r-iterator → EveryBox now.heat now.rows.now;
+}
+
+abbrev pub verified-accurate {𝓁} : verified-accurate-given {𝓁, _}
+verified-accurate = record {
+  loop-r = λ now. Small now.limit now.r-iterator → Small now.limit now.residual.now;
+}
+
+abbrev pub verified-row_order {𝓁} : verified-row_order-given {𝓁, _}
+verified-row_order = record {
+  loop-x = λ now. SuccessorRows now.next now.x-iterator → SuccessorRows 0 now.rows.now;
+}

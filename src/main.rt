@@ -1,0 +1,145 @@
+//! volt — balanced positive-sequence AC power flow.
+#![targets("x86_64-linux")]
+
+mod kirchhoff_spec;
+mod grid_ir;
+mod parser_matpower;
+mod parser_json;
+mod cli;
+
+#[unconfined]
+fn main() -> u8 {
+    cli::run()
+}
+
+// Total plain-Rattle gates. Each yes is a theorem about the original slices.
+#[total]
+fn bounded(indices: &[usize], n: usize) -> bool
+    ensures { result ≡ true → specs.Below n indices.now }
+{
+    for &x in indices {
+        if x >= n {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn ordered(ptr: &[usize]) -> bool
+    ensures { result ≡ true → specs.Ordered 0 ptr.now }
+{
+    let mut previous = 0;
+    for &x in ptr {
+        if x < previous {
+            return false;
+        }
+        previous = x;
+    }
+    true
+}
+
+#[total]
+fn valid_csc(m: usize, n: usize, size: usize, ptr: &[usize], row: &[usize]) -> bool
+    ensures { result ≡ true → specs.Csc m n size ptr.now row.now }
+{
+    if ptr.is_empty() || ptr.len() - 1 != n || row.len() != size {
+        return false;
+    }
+    ptr[0] == 0 && ptr[n] == size && ordered(ptr) && bounded(row, m)
+}
+
+#[total]
+fn valid_slack(kinds: &[u8], s: usize) -> bool
+    ensures { result ≡ true → specs.Slack kinds.now s }
+{
+    s < kinds.len() && kinds[s] == 3
+}
+
+#[total]
+fn denominator(x: f64) -> bool
+    ensures { result ≡ true → specs.Denom x }
+{
+    x.is_finite() && x.abs() > 0.0
+}
+
+mod sparse_csc;
+mod sparse_lu;
+
+#[total]
+#[inline(always)]
+fn accumulate(x: f64, y: f64, z: f64) -> f64
+    ensures { specs.Fma x y z result }
+{
+    x.mul_add(y, z)
+}
+
+#[total]
+fn balanced(p: f64, q: f64, v: f64, tolerance: f64) -> bool
+    ensures { result ≡ true ↔ specs.Balance p q v tolerance }
+{
+    tolerance.is_finite() && 0.0 < tolerance &&
+        p.abs() < tolerance && q.abs() < tolerance && v.abs() < tolerance
+}
+
+#[total]
+fn inside(lower: f64, value: f64, upper: f64) -> bool
+    ensures { result ≡ true ↔ specs.Interval lower value upper }
+{
+    value.is_finite() && lower <= value && value <= upper
+}
+
+#[total]
+fn thermal(from: f64, to: f64, rating: f64) -> bool
+    ensures { result ≡ true ↔ specs.Thermal from to rating }
+{
+    0.0 < rating && rating.is_finite() && from.abs() <= rating && to.abs() <= rating
+}
+
+#[total]
+fn safe(balanced: bool, active: usize, rated: usize, violations: usize) -> bool
+    ensures { result ≡ true ↔ (balanced ≡ true) × (rated ≡ active) × (violations ≡ 0) }
+{
+    balanced && rated == active && violations == 0
+}
+
+mod ac_pf;
+mod certificate;
+mod verified;
+mod batch_n1;
+mod profiles;
+
+mod fault;
+
+mod interior;
+
+mod ledger;
+
+mod market;
+mod projection;
+
+#[total]
+fn screened(complete: bool, violations: usize) -> bool
+    ensures { result ≡ true ↔ (complete ≡ true) × (violations ≡ 0) }
+{
+    complete && violations == 0
+}
+
+#[total]
+fn dispatch_residuals(feasibility: f64, stationarity: f64, complementarity: f64, tol: f64) -> bool
+    ensures { result ≡ true ↔ specs.KKT feasibility stationarity complementarity tol }
+{
+    balanced(feasibility, stationarity, complementarity, tol) &&
+        0.0<=feasibility && 0.0<=stationarity && 0.0<=complementarity
+}
+
+// This theorem covers the cache key comparison. The lifetime of the symbolic
+// factor and the correctness of the initial slot lookup are separate obligations.
+#[total]
+fn same_coordinate(old_row:usize,old_column:usize,row:usize,column:usize) -> bool
+    ensures { result ≡ true ↔ (old_row ≡ row) × (old_column ≡ column) }
+{
+    old_row==row && old_column==column
+}
+mod replay;
+mod storage;

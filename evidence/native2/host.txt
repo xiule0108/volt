@@ -1,0 +1,12 @@
+2026-12-21T04:59:29Z
+Linux 7.0.0-1020-azure x86_64
+Docker=linux/x86_64
+Architecture:                            x86_64
+CPU(s):                                  2
+Vendor ID:                               GenuineIntel
+Model name:                              INTEL(R) XEON(R) PLATINUM 8573C
+Thread(s) per core:                      2
+Hypervisor vendor:                       Microsoft
+Virtualization type:                     full
+runner_arch=X64
+run_id=50731852453

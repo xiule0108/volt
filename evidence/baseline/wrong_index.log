@@ -1,0 +1,21 @@
+(03:43:18) INFO: Current date is 2026-12-21
+(03:43:18) Computing main repo mapping: 
+(03:43:18) Loading: 
+(03:43:18) Loading: 0 packages loaded
+(03:43:18) Analyzing: target //neg_qgbld4pj:volt_proved (1 packages loaded, 0 targets configured)
+(03:43:18) Analyzing: target //neg_qgbld4pj:volt_proved (1 packages loaded, 0 targets configured)
+
+(03:43:18) INFO: Analyzed target //neg_qgbld4pj:volt_proved (1 packages loaded, 24 targets configured).
+(03:43:20) [6 / 10] Checking the theorem of //neg_qgbld4pj:volt_proved; 1s processwrapper-sandbox
+(03:43:30) [6 / 10] Checking the theorem of //neg_qgbld4pj:volt_proved; 11s processwrapper-sandbox
+(03:43:37) [7 / 10] [Prepa] Checking the verdict of //neg_qgbld4pj:volt_proved
+(03:43:38) [7 / 10] Checking the verdict of //neg_qgbld4pj:volt_proved; 1s processwrapper-sandbox
+(03:43:44) INFO: From Checking the verdict of //neg_qgbld4pj:volt_proved:
+note: `volt_proved::grid_ir::compile` is simplified only in part (simplify: the check of SSA form refused a step)
+(03:43:44) [8 / 10] [Prepa] RattlePublish neg_qgbld4pj/volt_proved
+(03:43:44) INFO: Found 1 target...
+Target //neg_qgbld4pj:volt_proved up-to-date:
+  bazel-bin/neg_qgbld4pj/volt_proved
+(03:43:44) INFO: Elapsed time: 26.630s, Critical Path: 26.03s
+(03:43:44) INFO: 10 processes: 5 internal, 5 processwrapper-sandbox.
+(03:43:44) INFO: Build completed successfully, 10 total actions

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 390" width="900" height="390" role="img">
+<title>Single-call speedup across three distribution grids</title>
+<rect width="900" height="390" rx="16" fill="#f6f8fb"/>
+<g font-family="Inter, system-ui, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" fill="#132c40">
+<text x="32" y="44" fill="#132c40" font-size="25" font-weight="700" text-anchor="start">Single-call speedup across three distribution grids</text>
+<text x="32" y="75" fill="#42596b" font-size="16" font-weight="400" text-anchor="start">Each interval spans three machine medians, 18 paired calls per grid per machine.</text>
+<path d="M 207 113 L 207 338" stroke="#dce4eb" stroke-width="1" stroke-linecap="round"/>
+<text x="207" y="362" fill="#406078" font-size="14" font-weight="400" text-anchor="middle">0×</text>
+<path d="M 353 113 L 353 338" stroke="#7390a7" stroke-width="2" stroke-linecap="round"/>
+<text x="353" y="362" fill="#406078" font-size="14" font-weight="400" text-anchor="middle">1×</text>
+<path d="M 499 113 L 499 338" stroke="#dce4eb" stroke-width="1" stroke-linecap="round"/>
+<text x="499" y="362" fill="#406078" font-size="14" font-weight="400" text-anchor="middle">2×</text>
+<path d="M 645 113 L 645 338" stroke="#dce4eb" stroke-width="1" stroke-linecap="round"/>
+<text x="645" y="362" fill="#406078" font-size="14" font-weight="400" text-anchor="middle">3×</text>
+<text x="32" y="152" fill="#132c40" font-size="16" font-weight="650" text-anchor="start">Simple · 4</text>
+<path d="M 324.7153900422862 135 L 330.0798428990417 135" stroke="#7d5d48" stroke-width="9" stroke-linecap="round"/>
+<text x="363" y="140" fill="#7d5d48" font-size="15" font-weight="650" text-anchor="start">RC5  0.81–0.84×</text>
+<path d="M 664.8206624521285 159 L 695.0263033159429 159" stroke="#006a69" stroke-width="9" stroke-linecap="round"/>
+<text x="707.0263033159429" y="164" fill="#006a69" font-size="15" font-weight="650" text-anchor="start">RC6  3.14–3.34×</text>
+<text x="32" y="228" fill="#132c40" font-size="16" font-weight="650" text-anchor="start">CIGRE · 15</text>
+<path d="M 328.3388758321936 211 L 335.18397697258536 211" stroke="#7d5d48" stroke-width="9" stroke-linecap="round"/>
+<text x="363" y="216" fill="#7d5d48" font-size="15" font-weight="650" text-anchor="start">RC5  0.83–0.88×</text>
+<path d="M 665.3534446063823 235 L 693.6920046194905 235" stroke="#006a69" stroke-width="9" stroke-linecap="round"/>
+<text x="705.6920046194905" y="240" fill="#006a69" font-size="15" font-weight="650" text-anchor="start">RC6  3.14–3.33×</text>
+<text x="32" y="304" fill="#132c40" font-size="16" font-weight="650" text-anchor="start">Oberrhein · 179</text>
+<path d="M 294.9513799850572 287 L 300.28159448092515 287" stroke="#7d5d48" stroke-width="9" stroke-linecap="round"/>
+<text x="363" y="292" fill="#7d5d48" font-size="15" font-weight="650" text-anchor="start">RC5  0.60–0.64×</text>
+<path d="M 447.1547776023092 311 L 479.9916992096988 311" stroke="#006a69" stroke-width="9" stroke-linecap="round"/>
+<text x="491.9916992096988" y="316" fill="#006a69" font-size="15" font-weight="650" text-anchor="start">RC6  1.64–1.87×</text>
+</g></svg>

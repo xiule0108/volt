@@ -1,0 +1,109 @@
+//! MATPOWER v2 literal matrices. The lexer borrows tokens from the original
+//! string. It never evaluates MATLAB expressions or executes a case file.
+#![dialect(Rust)]
+use crate::grid_ir::{Check, Table, Tables};
+
+pub fn number(token: &str) -> Check<f64> {
+    // A single ASCII digit is exactly representable as a binary64 integer.
+    let bytes = token.as_bytes();
+    if bytes.len() == 1 && bytes[0] >= b'0' && bytes[0] <= b'9' {
+        return Ok((bytes[0] - b'0') as f64);
+    }
+    let x = token.parse::<f64>().map_err(|_| "NUMBER")?;
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err("NONFINITE")
+    }
+}
+
+fn append(line: &str, table: &mut Table, ports: bool) -> Check<()> {
+    for row in line.split(';') {
+        let mut col = 0;
+        for field in row.split(',') {
+            for token in field.split_ascii_whitespace() {
+                let value = match (ports, col, token) {
+                    (true, 3, "Inf") | (true, 3, "+Inf") => f64::INFINITY,
+                    (true, 4, "-Inf") => f64::NEG_INFINITY,
+                    _ => number(token)?,
+                };
+                table.data.push(value);
+                col += 1;
+            }
+        }
+        table.finish_row();
+    }
+    Ok(())
+}
+
+fn contents<'a>(raw: &'a str) -> &'a str {
+    raw.split('%').next().unwrap_or("").trim()
+}
+
+pub fn parse(text: &str) -> Check<Tables> {
+    let mut data = Tables::default();
+    let mut input = text.lines();
+    let mut version = false;
+    let mut base = false;
+    let mut found = [false; 4];
+    let mut names = false;
+    while let Some(raw) = input.next() {
+        let line = contents(raw);
+        if names {
+            names = !line.contains('}');
+            continue;
+        }
+        if line.is_empty() || line.starts_with("function ") || line == "end" {
+            continue;
+        }
+        let (name, value) = line.split_once('=').ok_or("EXPECTED_ASSIGNMENT")?;
+        let mut rhs = value.trim();
+        let key = name.trim();
+        if key == "mpc.version" {
+            if version || rhs.trim_end_matches(';').trim() != "'2'" {
+                return Err("MATPOWER_VERSION");
+            }
+            version = true;
+            continue;
+        }
+        if key == "mpc.baseMVA" {
+            if base {
+                return Err("DUPLICATE_BASE");
+            }
+            data.base = number(rhs.trim_end_matches(';').trim())?;
+            base = true;
+            continue;
+        }
+        if key == "mpc.bus_name" || key == "mpc.genfuel" || key == "mpc.gentype" {
+            names = !rhs.contains('}');
+            continue;
+        }
+        let (index, table) = match key {
+            "mpc.bus" => (0, &mut data.bus),
+            "mpc.gen" => (1, &mut data.generators),
+            "mpc.branch" => (2, &mut data.branch),
+            "mpc.gencost" => (3, &mut data.cost),
+            _ => return Err("UNSUPPORTED_ASSIGNMENT"),
+        };
+        if found[index] {
+            return Err("DUPLICATE_TABLE");
+        }
+        found[index] = true;
+        rhs = rhs.strip_prefix('[').ok_or("EXPECTED_MATRIX")?;
+        loop {
+            if let Some((part, tail)) = rhs.split_once(']') {
+                append(part, table, index == 1)?;
+                if !tail.trim().is_empty() && tail.trim() != ";" {
+                    return Err("MATRIX_TAIL");
+                }
+                break;
+            }
+            append(rhs, table, index == 1)?;
+            rhs = contents(input.next().ok_or("TRUNCATED_MATRIX")?);
+        }
+    }
+    if !version || !base || !found[0] || !found[1] || !found[2] || names {
+        return Err("INCOMPLETE_CASE");
+    }
+    Ok(data)
+}

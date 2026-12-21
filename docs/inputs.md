@@ -1,0 +1,39 @@
+# Volt 0.2.0-rc6-preview Computation Scope and Data Dictionary
+
+## Equipment and Inputs
+
+`study/examples/substation.csv` and the corresponding JSON file use the same field order. The CSV file is a sectioned plain-text numeric table whose first two lines specify the system base MVA and frequency in Hz. The JSON format uses `baseMVA`, `frequencyHz`, and the arrays listed in the table below. All equipment and bus identifiers are positive integers that are unique within each table. Switch and in-service statuses use `1` for closed or in service and `0` for open or out of service.
+
+| Table | Fields and Units |
+|---|---|
+| `nodes` | Bus ID, nominal line-to-line voltage (kV), voltage lower and upper limits (multiples of nominal), bus short-circuit current screening limit (kA) |
+| `generators` | Generator ID, bus ID, slack indicator, initial MW and Mvar, voltage setpoint (multiple of nominal), active power lower and upper limits (MW), reactive power lower and upper limits (Mvar), quadratic, linear, and constant cost terms |
+| `loads` | Load ID, bus ID, MW, Mvar. Positive values represent consumption |
+| `sources` | Bus ID, maximum short-circuit capacity (MVA), equivalent resistance-to-reactance ratio. Each supply point provides one set of equivalent parameters |
+| `lines` | Line ID, terminal bus IDs, length (km), resistance and reactance (Ω/km), charging capacitance (nF/km), allowable current per circuit (kA), number of parallel circuits, in-service status |
+| `trafo` | Equipment ID, HV and LV bus IDs, rated MVA, short-circuit voltage and resistive component (%), fixed HV tap ratio (multiple), phase shift (degrees), iron losses (kW), no-load current (%), in-service status |
+| `trafo3w` | Equipment ID, HV, MV, and LV bus IDs, rated MVA for each of the three windings, HV-MV, MV-LV, and HV-LV short-circuit voltages (%), resistive components (%) in the same order, HV tap ratio (multiple), separate MV and LV phase shifts (degrees), iron losses (kW), no-load current (%), in-service status |
+| `switches` | Switch ID, bus ID, type, remote bus ID or equipment ID, status. Type 0 denotes an ideal bus coupler, type 1 denotes a line, and types 2 and 3 denote two-winding and three-winding main transformers |
+| `shunts` | Shunt device ID, bus ID, active power consumption (MW) and reactive power injection (Mvar) at nominal voltage |
+
+A single reference bus sets the phase angle reference for the grid. The last three columns of generation cost may be omitted across the entire table for `inspect`, `compile`, and `fault`. A current limit of `0` indicates missing data, and a full pass requires complete limit coverage. Equipment checks use balanced positive-sequence modeling, constant-power loads, fixed tap positions, and pi-equivalent circuits, with transformer rated voltages taken from the connected nominal bus voltages. Three-winding transformers are converted using the smaller rated capacity of each winding pair and split into a three-branch star equivalent. Opening a single-ended switch retains the energized side and its no-load effects.
+
+`compile` generates v2 numeric tables for `solve`, `verify`, `n1`, and `timeseries`. Ideal bus couplers merge bus identifiers, and open ends and star points introduce auxiliary buses. Line rated power is converted using nominal voltage. After compilation, the contingency unit in `n1` is a single equivalent branch, and a full three-winding transformer outage requires marking the unit out of service in the original equipment register and recomputing. Transformer iron losses are allocated to bus shunt conductance in the compiled tables. Equipment outage scenarios rely on recompiling the original equipment register.
+
+## Electrical Checks and Dispatch
+
+- `inspect` checks bus voltages, aggregated reactive power, slack supply power, line currents at both terminals, and transformer rated capacity for a given dispatch. Rated current and rated apparent power are checked separately. Equipment results are identified by ID, type, and winding. Missing limits, limit violations, islanding, and iteration failure are handled separately.
+- `fault` computes initial symmetrical current in kA for a bolted three-phase maximum fault with external positive-sequence sources and voltage factor 1.10. Column residuals and equipment ratings are separate checks. The largest test uses 4,096 compiled nodes.
+- `opf` and `dcopf` accept linear or convex quadratic offers in MW. Equal offers may lead to multiple dispatches. [markets.m](../validation/markets.m) records a 65 MVA limit, demand perturbations, costs, prices and the share of branches with positive ratings.
+- `prepare_distribution` takes a snapshot. Its multiplier applies to the in-service constant-power loads in that snapshot. Each call solves voltages and both terminal currents again. Rebuild after any change to topology, generation, ratings or input revision. Missing bus bounds yield `LIMITS_INCOMPLETE`. An explicit `voltage_limits=(0.95,1.05)` applies a grid-wide override with operator attribution.
+- PyPSA replay takes a dispatch as input, checks 0.95 to 1.05 pu and compares the larger terminal MVA against the hourly rating. The separate `optimize_storage` path uses fixed capacities, continuous operation, explicit positive line reactances and linear offers. It handles nodal balance, line ratings, charging and discharging efficiencies, standing losses and StorageUnit energy. Use the host model for commitment, expansion, ramp constraints, Link, Store and global constraints.
+
+## Single calls and equal bids in RC6
+
+For eligible balanced feeders, `pandapower_study(net)` selects `DIRECT_FEEDER_VOLT_PF`. Every call reads the ledger and rebuilds admittances and supplied islands. The path covers one external source per island, constant-power loads and static generators, symmetric pi lines and two-winding transformers with fixed ratios or HV Ratio taps. Floating open line ends retain their capacitance. Terminal powers include iron loss. See the pandapower 3.5.6 [switch conventions](https://pandapower.readthedocs.io/en/v3.5.6/elements/switch.html) and [transformer conversion](https://github.com/e2nIEE/pandapower/blob/v3.5.6/pandapower/build_branch.py). Other equipment goes through the existing adapter eligibility checks and general conversion where supported. Missing voltage limits yield a null `limits_pass`.
+
+In lossless DC dispatch with identical linear marginal bids and zero quadratic coefficients on every online generator, `dcopf` minimizes Σ(Pᵢ − PGᵢ)² over the original feasible set. The anchor is the supplied `gen(:,2)` in MW. All specified bounds, positive branch ratings, applicable angle limits, shifts, taps, fixed units and balances remain in force. A 2×10⁻¹² pu inward offset on active flow constraints protects against rounding before checking the original ratings. The full quadratic program handles unresolved cases including binding angle constraints.
+
+- `allocation=MIN_SQUARED_PG_CHANGE` identifies the policy. `change_mw2` is the sum of squared MW changes. `tie_solver` is `ACTIVE_SET` or `FULL_QP`. `tie_iterations` counts outer line scans or interior iterations, respectively. This supersedes the RC5 transfer count.
+- `tie_residual_scaled` checks the secondary problem. The reduced system checks active rows, multiplier signs, complementarity and free-unit stationarity. The full system checks scaled KKT residuals. Primary costs, prices, flows and residuals use the original offers. The common bid provides one valid price vector. Degenerate limits can admit additional dual solutions.
+- `volt_min_change(c,opt)` independently solves the same secondary objective in MATPOWER for standard connected DC cases. Positive rescaling controls the numerical range. Compare `pg`, `flow`, `primary_cost` and use original `rundcopf` prices for the economic comparison. A preservation test starts with an issued dispatch and is reported separately from a fresh solve.

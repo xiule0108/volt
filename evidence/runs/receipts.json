@@ -1,0 +1,42 @@
+[
+  {
+    "folder": "native1",
+    "run_id": 50731315488,
+    "job_id": 156545635595,
+    "result": "failure",
+    "artifact_id": 17409230003,
+    "bytes": 1717958,
+    "sha256": "2da8ce513fe8e8f268fb2ee84c00937243f34fc0dda1a5aaaa0dd1bfeb98d245",
+    "revision": "6a1e564a6eddbd261a03d28bf711826d7d99e926"
+  },
+  {
+    "folder": "native2",
+    "run_id": 50731852453,
+    "job_id": 156547381433,
+    "result": "success",
+    "artifact_id": 17408898226,
+    "bytes": 1774094,
+    "sha256": "1711aaf79144318fb8bce4f5d7d10f856ad91f196225acda66e11b553a057fe0",
+    "revision": "7a25d9812346a283971553f8abb443b14122e4d5"
+  },
+  {
+    "folder": "native3",
+    "run_id": 50732565912,
+    "job_id": 156549624915,
+    "result": "success",
+    "artifact_id": 17409291842,
+    "bytes": 1774427,
+    "sha256": "7c2ee4f8be53587660f3745638860e9a976074a464e2f2d27ad6ed4205668d5d",
+    "revision": "11854183ba1bac666d8b9a2ac50f5405ee27d19b"
+  },
+  {
+    "folder": "native4",
+    "run_id": 50732944241,
+    "job_id": 156550823886,
+    "result": "success",
+    "artifact_id": 17408229222,
+    "bytes": 31792,
+    "sha256": "2d6064db597490f078a19583ca221968f9b271bc2a7f2f82694f58473205a598",
+    "revision": "4be6c62596fa7084e9174f8a78f4113ad278306d"
+  }
+]

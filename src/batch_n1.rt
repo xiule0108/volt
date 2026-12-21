@@ -1,0 +1,298 @@
+//! Deterministic full branch contingencies and chronological profiles.
+//! The shared symbolic factor is read-only. Each leaf of the join tree owns
+//! a numeric factor, voltage vector and (for N-1) a private copy of Y.
+#![dialect(Rust)]
+use crate::ac_pf::{Failure, Options, Stats, Workspace, initial, island};
+use crate::certificate::{KirchhoffSafetyCertificate, certify};
+use crate::grid_ir::{Admittance, Check, VerifiedGridIR, assemble};
+use crate::kirchhoff_spec::{BASE, Point, Profile};
+use crate::sparse_csc::SymbolicFactor;
+
+pub struct Sample {
+    pub id: usize,
+    pub stats: Stats,
+    pub certificate: Result<KirchhoffSafetyCertificate, Failure>,
+    pub voltage: Vec<Point>,
+    pub warm: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct BatchOptions {
+    pub solve: Options,
+    pub threads: usize,
+    pub full: bool,
+}
+
+pub struct Batch {
+    pub samples: Vec<Sample>,
+    pub threads: usize,
+    pub symbolic_builds: usize,
+    pub nnz: usize,
+    pub variables: usize,
+    pub tree_roots: usize,
+}
+
+struct Shared<'a> {
+    grid: &'a VerifiedGridIR,
+    y: &'a Admittance,
+    symbolic: &'a SymbolicFactor,
+    start: &'a [Point],
+    profiles: Option<&'a [Profile]>,
+    outages: &'a [usize],
+    options: BatchOptions,
+}
+
+fn position(y: &Admittance, i: usize, j: usize) -> Check<usize> {
+    let start = y.ptr[j];
+    let entries = &y.row[start..y.ptr[j + 1]];
+    let offset = entries.binary_search(&i).map_err(|_| "OUTAGE_PATTERN")?;
+    Ok(start + offset)
+}
+
+/// A branch changes only four matrix positions. The old values are restored
+/// from the base case after each solve, avoiding cumulative cancellation.
+fn disconnect(g: &VerifiedGridIR, y: &mut Admittance, k: usize) -> Check<[usize; 4]> {
+    let i = g.lines.from[k];
+    let j = g.lines.to[k];
+    let stamp = g.lines.stamp[k];
+    let ff = position(y, i, i)?;
+    let ft = position(y, i, j)?;
+    let tf = position(y, j, i)?;
+    let tt = position(y, j, j)?;
+    y.value[ff] = y.value[ff].sub(stamp.ff);
+    y.value[ft] = y.value[ft].sub(stamp.ft);
+    y.value[tf] = y.value[tf].sub(stamp.tf);
+    y.value[tt] = y.value[tt].sub(stamp.tt);
+    Ok([ff, ft, tf, tt])
+}
+
+impl<'a> Shared<'a> {
+    fn compute(
+        &self,
+        worker: &mut Workspace,
+        v: &mut [Point],
+        y: &Admittance,
+        outage: usize,
+        scale: Profile,
+        id: usize,
+        warm: bool,
+    ) -> Sample {
+        let mut stats = Stats::default();
+        let o = self.options.solve;
+        let result = worker.solve(self.grid, y, self.symbolic, scale, o, v, &mut stats);
+        let certificate = match result {
+            Ok(()) => certify(self.grid, v, outage, scale, o),
+            Err(problem) => Err(problem),
+        };
+        let voltage = if self.options.full && certificate.is_ok() {
+            v.to_vec()
+        } else {
+            Vec::new()
+        };
+        Sample {
+            id,
+            stats,
+            certificate,
+            voltage,
+            warm,
+        }
+    }
+
+    fn outages(&self, start: usize, end: usize) -> Check<Vec<Sample>> {
+        let g = self.grid;
+        let mut worker = Workspace::new(g, self.symbolic);
+        let mut result = Vec::with_capacity(end - start);
+        let mut voltage = self.start.to_vec();
+        let mut y = Admittance {
+            ptr: self.y.ptr.clone(),
+            row: self.y.row.clone(),
+            value: self.y.value.clone(),
+        };
+        for &k in &self.outages[start..end] {
+            let id = g.lines.id[k];
+            if let Some(problem) = island(g, k) {
+                result.push(Sample {
+                    id,
+                    stats: Stats::default(),
+                    certificate: Err(problem),
+                    voltage: Vec::new(),
+                    warm: false,
+                });
+                continue;
+            }
+            let changed = disconnect(g, &mut y, k)?;
+            voltage.copy_from_slice(self.start);
+            let sample =
+                self.compute(&mut worker, &mut voltage, &y, k, BASE, id, false);
+            for &slot in &changed {
+                y.value[slot] = self.y.value[slot];
+            }
+            result.push(sample);
+        }
+        Ok(result)
+    }
+
+    fn chronological(
+        &self,
+        profiles: &[Profile],
+        start: usize,
+        end: usize,
+    ) -> Check<Vec<Sample>> {
+        let g = self.grid;
+        let mut worker = Workspace::new(g, self.symbolic);
+        let mut voltage = self.start.to_vec();
+        let mut warm = false;
+        let mut result = Vec::with_capacity(end - start);
+        let disconnected = island(g, g.m());
+        for t in start..end {
+            let id = t + 1;
+            if let Some(problem) = disconnected {
+                result.push(Sample {
+                    id,
+                    stats: Stats::default(),
+                    certificate: Err(problem),
+                    voltage: Vec::new(),
+                    warm: false,
+                });
+                continue;
+            }
+            if !warm {
+                voltage.copy_from_slice(self.start);
+            }
+            let sample = self.compute(
+                &mut worker,
+                &mut voltage,
+                self.y,
+                g.m(),
+                profiles[t],
+                id,
+                warm,
+            );
+            // A failed step is visible in the output and cannot contaminate
+            // the next initial condition. Over-limit but converged is usable.
+            warm = match &sample.certificate {
+                Ok(c) => c.converged,
+                Err(_) => false,
+            };
+            result.push(sample);
+        }
+        Ok(result)
+    }
+
+    /// Ranges are contiguous and results rejoin in their original order.
+    /// Timesteps within each range form one uninterrupted warm-start chain.
+    fn partition(
+        &self,
+        start: usize,
+        end: usize,
+        workers: usize,
+    ) -> Check<Vec<Sample>> {
+        if workers <= 1 {
+            return match self.profiles {
+                Some(rows) => self.chronological(rows, start, end),
+                None => self.outages(start, end),
+            };
+        }
+        let first = workers / 2;
+        let middle = start + (end - start) * first / workers;
+        let (left, right) = std::thread::join(
+            move || self.partition(start, middle, first),
+            move || self.partition(middle, end, workers - first),
+        );
+        let mut result = left?;
+        result.append(&mut right?);
+        Ok(result)
+    }
+}
+
+/// Select a subset in the caller's order. External IDs are always the
+/// original one-based branch rows, including holes for offline circuits.
+fn select(g: &VerifiedGridIR, list: Option<&str>) -> Check<Vec<usize>> {
+    if let Some(text) = list {
+        let mut selected = Vec::new();
+        let mut marked = vec![false; g.m()];
+        for word in text.split(',') {
+            let id = word.trim().parse::<usize>().map_err(|_| "OUTAGE_ID")?;
+            let k = g
+                .lines
+                .id
+                .binary_search(&id)
+                .map_err(|_| "OUTAGE_OFFLINE_OR_UNKNOWN")?;
+            if marked[k] {
+                return Err("DUPLICATE_OUTAGE");
+            }
+            marked[k] = true;
+            selected.push(k);
+        }
+        if selected.is_empty() {
+            return Err("EMPTY_OUTAGE_SET");
+        }
+        Ok(selected)
+    } else {
+        Ok((0..g.m()).collect())
+    }
+}
+
+pub fn run(
+    g: &VerifiedGridIR,
+    options: BatchOptions,
+    profiles: Option<&[Profile]>,
+    selection: Option<&str>,
+) -> Check<Batch> {
+    let outages = if profiles.is_some() {
+        Vec::new()
+    } else {
+        select(g, selection)?
+    };
+    let count = match profiles {
+        Some(rows) => rows.len(),
+        None => outages.len(),
+    };
+    let threads = options.threads.min(count).max(1);
+    let y = assemble(g, g.m())?;
+    let symbolic = SymbolicFactor::analyze(g, &y, &g.buses.kind)?;
+    let start = initial(g, options.solve.given);
+    let shared = Shared {
+        grid: g,
+        y: &y,
+        symbolic: &symbolic,
+        start: &start,
+        profiles,
+        outages: &outages,
+        options,
+    };
+    let samples = shared.partition(0, count, threads)?;
+    if samples.len() != count {
+        return Err("SCENARIO_COUNT");
+    }
+    if profiles.is_some() {
+        let mut ids=Vec::new();
+        for s in &samples {
+            if s.id==0 { return Err("SCENARIO_ID"); }
+            ids.push(s.id-1);
+        }
+        if !crate::verified::row_order(&ids,count) { return Err("SCENARIO_ORDER"); }
+    } else {
+        for (k,s) in samples.iter().enumerate() {
+            if s.id!=g.lines.id[outages[k]] { return Err("OUTAGE_ORDER"); }
+        }
+    }
+    let mut symbolic_builds = 1;
+    for sample in &samples {
+        symbolic_builds += sample.stats.extra_symbolic;
+    }
+    let mut tree_roots = 0;
+    for &parent in &symbolic.pattern.parent {
+        if parent == crate::sparse_csc::NONE {
+            tree_roots += 1;
+        }
+    }
+    Ok(Batch {
+        samples,
+        threads,
+        symbolic_builds,
+        nnz: symbolic.pattern.nnz(),
+        variables: symbolic.pattern.n(),
+        tree_roots,
+    })
+}

@@ -1,0 +1,20 @@
+name: Verify archived evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify file digests and recompute recorded results
+        run: |
+          sha256sum -c SHA256SUMS
+          python3 -B validation/verify.py
+          python3 -B validation/preview/verify.py
